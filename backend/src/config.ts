@@ -37,6 +37,14 @@ const envSchema = z.object({
   DEMO_INTERVAL_MS: z.coerce.number().int().min(500).max(3000).default(2500),
   OUTBOX_POLL_MS: z.coerce.number().int().min(20).max(5000).default(100),
   JOB_POLL_MS: z.coerce.number().int().min(100).max(5000).default(350),
+  // 'embedded' (default, claapo-style): relay + AI jobs + simulator run
+  // inside the API process — one container, simplest deploy. Safe to run on
+  // every instance: the relay elects a leader (pg advisory lock), jobs claim
+  // with SKIP LOCKED, and the simulator takes a Redis lock.
+  // 'separate': run them via `npm run start:worker` (or a second container)
+  // when you want to scale background work independently of API traffic.
+  // 'off': API only (another process owns the workers).
+  WORKERS_MODE: z.enum(['embedded', 'separate', 'off']).default('embedded'),
   LLM_BASE_URL: z.string().url().default('https://api.groq.com/openai/v1'),
   LLM_API_KEY: z.string().optional().default(''),
   LLM_MODEL: z.string().default('llama-3.1-8b-instant'),
@@ -64,6 +72,7 @@ export interface AppConfig {
   demoIntervalMs: number;
   outboxPollMs: number;
   jobPollMs: number;
+  workersMode: 'embedded' | 'separate' | 'off';
   llm: {
     baseUrl: string;
     apiKey: string;
@@ -141,6 +150,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     demoIntervalMs: parsed.DEMO_INTERVAL_MS,
     outboxPollMs: parsed.OUTBOX_POLL_MS,
     jobPollMs: parsed.JOB_POLL_MS,
+    workersMode: parsed.WORKERS_MODE,
     llm: {
       baseUrl: parsed.LLM_BASE_URL.replace(/\/$/, ''),
       apiKey: parsed.LLM_API_KEY,

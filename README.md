@@ -10,7 +10,7 @@ React PWA (mobile-first) ──HTTPS/WSS──> Fastify API + raw-ws hub (statel
                                               │                │
                                     Postgres (source of truth)  Redis/Valkey (pub/sub, locks, limits)
                                               ▲                ▲
-                          Worker: outbox relay → AI jobs → demo simulator (leader-elected)
+                          Background: outbox relay → AI jobs → demo simulator (leader-elected)
 ```
 
 ## Repository layout
@@ -40,12 +40,18 @@ npm run seed:admin            # (seed.ts also creates the always-live `demo` mat
 npm run dev                   # API :3000 + worker + web :5173
 ```
 
-Production build (API serves the built PWA):
+Production build (API serves the built PWA). Background workers run
+**inside the API process by default** (`WORKERS_MODE=embedded`, one container
+— claapo-style); every loop is leader-elected/lock-protected so scaling the
+API horizontally stays safe:
 
 ```bash
 npm run build && npm start     # API on :3000 serving frontend/dist
-npm run start:worker           # worker in a second process/container
-# or: docker compose up --build   (api + worker)
+# or: docker compose up --build   (single service)
+
+# Optional split (scale background work independently):
+WORKERS_MODE=separate npm start            # API only
+WORKERS_MODE=separate npm run start:worker # worker only
 ```
 
 ## Required contract (all covered by `npm run test:integration`)

@@ -1,7 +1,12 @@
-# Two stateless services sharing Aiven Postgres + Valkey.
-# Both can be scaled: the outbox relay elects one leader (pg advisory lock),
-# jobs claim with SKIP LOCKED, and the simulator takes a Redis lock — so
-# `--scale api=2 --scale worker=2` is safe.
+# One stateless service sharing Aiven Postgres + Valkey. The API embeds the
+# background workers by default (WORKERS_MODE=embedded, claapo-style single
+# container). Every loop is leader-elected/lock-protected, so
+# `docker compose up --scale api=3` is safe. To split workers out instead,
+# set WORKERS_MODE=separate on api and add:
+#   worker:
+#     build: .
+#     command: ["node", "backend/dist/worker.js"]
+#     env_file: .env
 services:
   api:
     build: .
@@ -15,9 +20,3 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
-
-  worker:
-    build: .
-    restart: unless-stopped
-    env_file: .env
-    command: ["node", "backend/dist/worker.js"]
