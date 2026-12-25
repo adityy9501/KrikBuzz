@@ -6,12 +6,17 @@ import type { BallEvent, ChatMessage, LeaderboardRow, Match } from './types';
 
 const MAX_FEED = 300;
 
+export interface CommentaryLine {
+  text: string;
+  source: 'llm' | 'template' | null;
+}
+
 export interface LiveMatchState {
   match: Match | undefined;
   matchLoading: boolean;
   matchError: Error | null;
   balls: BallEvent[];
-  commentary: Map<number, string>;
+  commentary: Map<number, CommentaryLine>;
   status: SocketStatus;
   refetchMatch: () => void;
   refreshFrom: (since: number) => Promise<void>;
@@ -25,10 +30,10 @@ export interface LiveMatchState {
 export function useLiveMatch(matchId: string): LiveMatchState {
   const queryClient = useQueryClient();
   const [balls, setBalls] = useState<BallEvent[]>([]);
-  const [commentary, setCommentary] = useState<Map<number, string>>(new Map());
+  const [commentary, setCommentary] = useState<Map<number, CommentaryLine>>(new Map());
   const [status, setStatus] = useState<SocketStatus>('connecting');
   const ballsRef = useRef<Map<number, BallEvent>>(new Map());
-  const commentaryRef = useRef<Map<number, string>>(new Map());
+  const commentaryRef = useRef<Map<number, CommentaryLine>>(new Map());
 
   const matchQuery = useQuery({
     queryKey: ['match', matchId],
@@ -118,11 +123,19 @@ export function useLiveMatch(matchId: string): LiveMatchState {
         void queryClient.invalidateQueries({ queryKey: ['leaderboard', matchId] });
       }
     });
-    const offCommentary = socket.on('commentary', ({ seq, text }) => {
-      commentaryRef.current.set(seq, text);
+    const offCommentary = socket.on('commentary', ({ seq, text, source }) => {
+      const line: CommentaryLine = {
+        text,
+        source: source === 'llm' || source === 'template' ? source : null,
+      };
+      commentaryRef.current.set(seq, line);
       setCommentary(new Map(commentaryRef.current));
       setBalls((prev) =>
-        prev.map((ball) => (ball.seq === seq && !ball.commentary ? { ...ball, commentary: text } : ball)),
+        prev.map((ball) =>
+          ball.seq === seq && !ball.commentary
+            ? { ...ball, commentary: text, commentarySource: line.source }
+            : ball,
+        ),
       );
     });
     const offChat = socket.on('chat', ({ message }) => {

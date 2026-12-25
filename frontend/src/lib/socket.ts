@@ -4,7 +4,7 @@ export type SocketStatus = 'connecting' | 'live' | 'reconnecting' | 'offline';
 
 export interface SocketEvents {
   ball: (event: BallEvent) => void;
-  commentary: (event: { matchId: string; seq: number; text: string }) => void;
+  commentary: (event: { matchId: string; seq: number; text: string; source?: string }) => void;
   chat: (event: { matchId: string; message: ChatMessage }) => void;
   leaderboard: (event: { matchId: string }) => void;
   inningsSummary: (event: { matchId: string; innings: number; summary: string; highlights: string[] }) => void;
@@ -154,7 +154,7 @@ export class MatchSocket {
         return;
       }
       if (parsed.kind === 'commentary') {
-        const payload = parsed.payload as { matchId: string; seq: number; text: string };
+        const payload = parsed.payload as { matchId: string; seq: number; text: string; source?: string };
         // Commentary may arrive slightly before/after its ball across
         // workers; the feed joins by seq, so always forward.
         for (const listener of this.listeners.commentary) listener(payload);

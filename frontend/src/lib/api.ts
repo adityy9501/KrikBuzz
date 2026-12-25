@@ -95,7 +95,7 @@ export const api = {
     }),
 
   ask: (id: string, question: string) =>
-    request<{ answer: string }>(`/api/matches/${id}/ask`, {
+    request<{ answer: string; source?: 'llm' | 'template' | 'refusal' }>(`/api/matches/${id}/ask`, {
       method: 'POST',
       body: JSON.stringify({ question }),
     }),

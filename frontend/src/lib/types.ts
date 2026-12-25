@@ -64,6 +64,7 @@ export interface BallEvent {
   inningsEnded: boolean;
   overCompleted: boolean;
   commentary?: string | null;
+  commentarySource?: 'llm' | 'template' | null;
   createdAt: string;
 }
 

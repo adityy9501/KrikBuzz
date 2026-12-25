@@ -142,7 +142,11 @@ describe('contract: matches and balls (M2)', () => {
   });
 
   it('balls?since=<seq> returns only later balls, in order', async () => {
-    const all = (await req('GET', '/api/matches/demo/balls?since=0')).json?.balls as Array<{ seq: number }>;
+    // Window near the live edge: the endpoint caps at 2000 rows and the shared
+    // demo match accumulates more than that across simulator loops.
+    const match = (await req('GET', '/api/matches/demo')).json?.match as { lastSeq: number };
+    const base = Math.max(0, (match?.lastSeq ?? 0) - 100);
+    const all = (await req('GET', `/api/matches/demo/balls?since=${base}`)).json?.balls as Array<{ seq: number }>;
     if (all.length < 2) return;
     const since = all[Math.floor(all.length / 2)]!.seq;
     const later = (await req('GET', `/api/matches/demo/balls?since=${since}`)).json?.balls as Array<{ seq: number }>;
@@ -269,15 +273,14 @@ describe('contract: chat, moderation, rate limit (M5)', () => {
   });
 
   it('rate limits to 5 messages per 10 seconds with 429', async () => {
-    let sawLimit = false;
-    for (let i = 0; i < 8; i += 1) {
-      const res = await req('POST', '/api/matches/demo/chat', { text: `rate probe ${i}` }, token);
-      if (res.status === 429) {
-        sawLimit = true;
-        break;
-      }
-    }
-    expect(sawLimit).toBe(true);
+    // Burst concurrently: moderation takes seconds per message, so sequential
+    // sends slide past the 10s window before the 6th request can trip it.
+    const results = await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        req('POST', '/api/matches/demo/chat', { text: `rate probe ${i}` }, token),
+      ),
+    );
+    expect(results.some((res) => res.status === 429)).toBe(true);
   });
 
   it('rejects empty and oversized messages', async () => {

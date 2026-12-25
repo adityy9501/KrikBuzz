@@ -336,7 +336,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         [id, user?.id ?? null, body.question, result.answer, result.intent, result.source, JSON.stringify(result.evidence)],
       )
       .catch(() => {});
-    return reply.send({ answer: result.answer });
+    return reply.send({ answer: result.answer, source: result.source });
   });
 
   // ── Web Push (bonus: wicket notifications) ───────────────────────────────

@@ -23,6 +23,8 @@ interface Hub {
   unsubscribe: (() => void) | null;
   detach: (() => void) | null;
   ready: Promise<unknown> | null;
+  /** Highest ball seq this hub has seen live (or replayed). */
+  lastSeq: number | null;
 }
 
 export interface HubStats {
@@ -162,18 +164,32 @@ export class MatchHub {
     }
 
     try {
-      // 2. Replay every missed ball in order.
-      const rows = await this.pool.query(
-        `SELECT event FROM outbox
-          WHERE channel = $1 AND published_at IS NOT NULL
-            AND (event->>'seq') IS NOT NULL AND (event->>'seq')::bigint > $2
-          ORDER BY (event->>'seq')::bigint ASC
-          LIMIT 5000`,
-        [`match:${matchId}`, since],
-      );
-      for (const row of rows.rows) {
-        if (client.state === 'closed') return;
-        this.enqueue(client, row.event);
+      // 2. Replay every missed ball in order. Skip the DB round-trip when the
+      // client is already at the live edge we have observed: the subscription
+      // was set up first, so anything committed-but-not-yet-relayed still
+      // arrives live (in order) — a connection storm with since=lastSeq then
+      // costs zero database work instead of queueing 50 replay queries
+      // behind a small pool while live balls wait in the buffer.
+      const atEdge = hub.lastSeq !== null && since >= hub.lastSeq;
+      if (!atEdge) {
+        const rows = await this.pool.query(
+          `SELECT event FROM outbox
+            WHERE channel = $1 AND published_at IS NOT NULL
+              AND (event->>'seq') IS NOT NULL AND (event->>'seq')::bigint > $2
+            ORDER BY (event->>'seq')::bigint ASC
+            LIMIT 5000`,
+          [`match:${matchId}`, since],
+        );
+        for (const row of rows.rows) {
+          if (client.state === 'closed') return;
+          this.enqueue(client, row.event);
+          const replayedSeq = Number((row.event as { seq?: number }).seq);
+          if (Number.isFinite(replayedSeq)) {
+            hub.lastSeq = Math.max(hub.lastSeq ?? 0, replayedSeq);
+          }
+        }
+        // No missed balls: the client's since is the edge we now know about.
+        if (hub.lastSeq === null) hub.lastSeq = since;
       }
       // 3. Flush anything that arrived while we were querying.
       const buffered = [...client.buffer].sort(
@@ -196,7 +212,7 @@ export class MatchHub {
   private getOrCreateHub(matchId: string): Hub {
     let hub = this.hubs.get(matchId);
     if (!hub) {
-      hub = { matchId, clients: new Set(), unsubscribe: null, detach: null, ready: null };
+      hub = { matchId, clients: new Set(), unsubscribe: null, detach: null, ready: null, lastSeq: null };
       this.hubs.set(matchId, hub);
     }
     return hub;
@@ -210,6 +226,10 @@ export class MatchHub {
       event = JSON.parse(raw);
     } catch {
       return;
+    }
+    if ((event as { type?: string }).type === 'ball') {
+      const seq = Number((event as { seq?: number }).seq);
+      if (Number.isFinite(seq)) hub.lastSeq = Math.max(hub.lastSeq ?? 0, seq);
     }
     for (const client of hub.clients) {
       if (client.state === 'replaying') {
