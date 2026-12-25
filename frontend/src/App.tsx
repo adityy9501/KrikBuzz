@@ -42,9 +42,11 @@ function MatchCentre({
   const live = useLiveMatch(MATCH_ID);
   const latestBall = live.balls[live.balls.length - 1];
 
-  // PWA: register the service worker once the app is interactive.
+  // Register the service worker whenever the browser supports it (needed for
+  // the push bell's subscription flow; harmless in dev where public/sw.js is
+  // served statically).
   useEffect(() => {
-    if ('serviceWorker' in navigator && import.meta.env.PROD) {
+    if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
         // Offline support is a bonus; never block the app on it.
       });
