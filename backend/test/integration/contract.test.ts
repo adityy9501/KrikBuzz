@@ -191,6 +191,20 @@ describe('contract: matches and balls (M2)', () => {
       expect(balls[i]!.seq).toBeGreaterThan(balls[i - 1]!.seq);
     }
   });
+
+  it('returns every ball after since when limit is omitted', async () => {
+    const match = (await req('GET', '/api/matches/demo')).json?.match as { lastSeq: number };
+    if (!match || match.lastSeq < 300) return;
+    const since = match.lastSeq - 250;
+    const res = await req('GET', `/api/matches/demo/balls?since=${since}`);
+    expect(res.status).toBe(200);
+    const balls = res.json?.balls as Array<{ seq: number }>;
+    expect(balls.length).toBeGreaterThan(200);
+    expect(balls[0]!.seq).toBe(since + 1);
+    for (let i = 1; i < balls.length; i += 1) {
+      expect(balls[i]!.seq).toBe(balls[i - 1]!.seq + 1);
+    }
+  });
 });
 
 describe('contract: predictions and leaderboard (M4)', () => {

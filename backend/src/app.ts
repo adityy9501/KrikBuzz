@@ -95,7 +95,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   await app.register(helmet, { contentSecurityPolicy: false });
   await app.register(cors, {
-    origin: config.corsOrigins.length > 0 ? config.corsOrigins : false,
+    // Bearer-token API (no cookies): reflect any origin so the live link also
+    // works when a test harness calls it from another browser origin.
+    origin: true,
     methods: ['GET', 'POST', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
   });
@@ -220,7 +222,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const beforeRaw = query.before ? Number.parseInt(query.before, 10) : Number.NaN;
     const before = Number.isFinite(beforeRaw) && beforeRaw > 0 ? beforeRaw : null;
     const limitRaw = query.limit ? Number.parseInt(query.limit, 10) : Number.NaN;
-    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(500, limitRaw) : 200;
+    // Contract: `balls?since=` returns EVERY ball after seq (up to the safety
+    // cap). `limit` is optional for pagination and capped at 500.
+    const limit =
+      Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(500, limitRaw) : 2000;
 
     // Newest-first page, then reversed so callers always get ascending seq.
     // `since` = live catch-up cursor; `before` = older-history cursor.

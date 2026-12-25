@@ -110,13 +110,17 @@ lines live.)
 Client `MatchSocket`: sends its last seq on every reconnect, detects gaps
 (`seq > last+1`) and asks the hook to REST-catch-up (`balls?since=`), jittered
 exponential backoff 0.5s→10s, pauses nothing on hidden tabs (browser throttles).
-`useLiveMatch` joins REST + WS by seq, keeps a bounded 300-ball feed, and
-persists the last scorecard snapshot in `localStorage` for the offline PWA.
+`useLiveMatch` joins REST + WS by seq, keeps up to 1500 loaded balls (feed
+renders the newest 15 with "Load older" paging), and persists the last
+scorecard snapshot in `localStorage` for the offline PWA.
 
 Hub scale-out (G1): hubs are stateless except their Redis subscription; any
 instance can serve any client, and a client reconnecting to another instance
 replays from Postgres/outbox. `scripts/g1-two-instances.mjs` proves one ball
-reaches both instances < 1s and reconnect cross-instance replays.
+reaches both instances < 1s and reconnect cross-instance replays. Near-edge
+replays come from a bounded 500-ball in-memory ring per hub (one coalesced DB
+replay on a cold hub), so a 50-client connect/reconnect storm costs at most one
+query instead of 50; older gaps fall back to Postgres/outbox.
 
 ## Predictions (M4)
 
@@ -159,7 +163,7 @@ reaches both instances < 1s and reconnect cross-instance replays.
 | Outbox replay enriched by join on `balls` | Replay query costs a join, but reconnecting clients receive commentary too; skipped entirely at the live edge |
 | Retention of last 10 loops | Old history unavailable after ~30 min, in exchange for bounded storage on free tier and clean UI/summaries; all features are loop-scoped so nothing breaks |
 | Offline snapshot in localStorage | Only last scorecard + 60 balls, not full offline actions; enough for the bonus "offline scorecard" while keeping data RLS-free and tiny |
-| Pagination (balls + chat) | `balls` returns the newest page ascending (default 200, max 500) + `hasMore`; `before=<seq>` pages older history. `chat` keyset-pages on `(created_at, id)` with `before=<messageId>`. UI renders 15 balls at a time with "Show older"/"Load older events" and a "Back to latest" control; loaded balls are capped at 1500 in memory |
+| Pagination (balls + chat) | `balls?since=` keeps the contract (every ball after seq, ascending, cap 2000); optional `limit` (max 500) / `before=<seq>` pages history and adds `hasMore`. `chat` keyset-pages on `(created_at, id)` with `before=<messageId>`. UI renders 15 balls at a time with "Show older"/"Load older events" and "Back to latest"; loaded balls capped at 1500 in memory |
 
 ## What breaks first at 100,000 fans
 

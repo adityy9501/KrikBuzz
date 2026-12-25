@@ -62,7 +62,7 @@ WORKERS_MODE=separate npm run start:worker # worker only
 | `GET /api/health` | `{ "status": "ok" }` |
 | `POST /api/auth/signup` / `login` | `{ token, user }`, Bearer auth, Argon2id |
 | `GET /api/matches` | list + per-innings score + `predictionWindow` |
-| `GET /api/matches/:id/balls?since=&before=&limit=` | newest page (default 200, max 500) ascending + `hasMore`; `since=` catches up, `before=` pages older |
+| `GET /api/matches/:id/balls?since=` | every ball after `seq`, ascending (safety cap 2000); optional `before=&limit=` pages older/newest (limit max 500) and returns `hasMore` |
 | `GET /api/matches/:id/chat?before=&limit=` | latest 50 messages (oldest→newest) + `hasMore`; `before=<messageId>` pages older |
 | `WS /ws?matchId=&since=` | raw JSON frames, `{"type":"ball","seq":N,…}` |
 | `POST /api/matches/:id/predictions` | `{innings, over, bucket}` — 0-based over |

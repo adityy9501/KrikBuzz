@@ -27,7 +27,14 @@ interface Hub {
   lastSeq: number | null;
   /** In-flight first replay on a cold hub; later connections wait for it. */
   coldStart: Promise<void> | null;
+  /**
+   * Recent ball events (seq-ordered, capped) kept in memory so connection
+   * storms near the live edge replay with zero extra DB queries.
+   */
+  recentBalls: Map<number, Record<string, unknown>>;
 }
+
+const RECENT_BALLS_CAP = 500;
 
 export interface HubStats {
   connections: number;
@@ -136,6 +143,8 @@ export class MatchHub {
     const hub = this.getOrCreateHub(matchId);
     hub.clients.add(client);
     if (!hub.ready) {
+      // First subscriber on this hub: register the Redis handler BEFORE
+      // subscribing so no event can slip between SUBSCRIBE and the listener.
       const channel = channelFor(this.prefix, `match:${matchId}`);
       const handler = (msgChannel: string, raw: string) => {
         if (msgChannel === channel) this.onChannelMessage(matchId, raw);
@@ -191,7 +200,12 @@ export class MatchHub {
       }
       const atEdge = hub.lastSeq !== null && since >= hub.lastSeq;
       if (!atEdge) {
-        await this.replayFrom(client, hub, matchId, since);
+        // Warm hub near the edge: serve from the in-memory ring (no DB query
+        // per connection). Fall back to Postgres for older gaps/cold hubs.
+        const servedFromRing = this.replayFromRing(hub, client, since);
+        if (!servedFromRing) {
+          await this.replayFrom(client, hub, matchId, since);
+        }
       }
       // 3. Flush anything that arrived while we were querying.
       const buffered = [...client.buffer].sort(
@@ -233,7 +247,9 @@ export class MatchHub {
     );
     for (const row of rows.rows) {
       if (client.state === 'closed') return;
-      this.enqueue(client, row.event);
+      const event = row.event as Record<string, unknown>;
+      this.rememberBall(hub, event);
+      this.enqueue(client, event);
       const replayedSeq = Number((row.event as { seq?: number }).seq);
       if (Number.isFinite(replayedSeq)) {
         hub.lastSeq = Math.max(hub.lastSeq ?? 0, replayedSeq);
@@ -241,6 +257,51 @@ export class MatchHub {
     }
     // No missed balls: the client's since is the edge we now know about.
     if (hub.lastSeq === null) hub.lastSeq = since;
+  }
+
+  /** Cache live/replayed ball events in the bounded in-memory ring. */
+  private rememberBall(hub: Hub, event: Record<string, unknown>): void {
+    const seq = Number(event.seq);
+    if (!Number.isFinite(seq)) return;
+    if (event.type === 'ball') {
+      hub.recentBalls.set(seq, event);
+      if (hub.recentBalls.size > RECENT_BALLS_CAP) {
+        const oldest = hub.recentBalls.keys().next().value;
+        if (oldest !== undefined) hub.recentBalls.delete(oldest);
+      }
+      return;
+    }
+    if (event.type === 'commentary') {
+      // Attach the line to its ball so replayed balls stay AI-enriched.
+      const ball = hub.recentBalls.get(seq);
+      if (ball) {
+        ball.commentary = event.text;
+        ball.commentarySource = event.source ?? null;
+      }
+    }
+  }
+
+  /**
+   * Replay missed balls from the in-memory ring when it covers the whole gap
+   * (since+1..hub.lastSeq). Returns false to fall back to Postgres.
+   */
+  private replayFromRing(hub: Hub, client: Client, since: number): boolean {
+    if (hub.lastSeq === null || since >= hub.lastSeq) return false;
+    const first = hub.recentBalls.keys().next().value;
+    if (first === undefined || first > since + 1) return false;
+    const missed: Record<string, unknown>[] = [];
+    for (const [seq, event] of hub.recentBalls) {
+      if (seq > since) missed.push(event);
+    }
+    if (missed.length === 0) return false;
+    missed.sort((a, b) => Number(a.seq) - Number(b.seq));
+    const lastMissedSeq = Number(missed[missed.length - 1]!.seq);
+    if (lastMissedSeq < hub.lastSeq) return false;
+    for (const event of missed) {
+      if (client.state === 'closed') return true;
+      this.enqueue(client, event);
+    }
+    return true;
   }
 
   private getOrCreateHub(matchId: string): Hub {
@@ -254,6 +315,7 @@ export class MatchHub {
         ready: null,
         lastSeq: null,
         coldStart: null,
+        recentBalls: new Map(),
       };
       this.hubs.set(matchId, hub);
     }
@@ -272,6 +334,9 @@ export class MatchHub {
     if ((event as { type?: string }).type === 'ball') {
       const seq = Number((event as { seq?: number }).seq);
       if (Number.isFinite(seq)) hub.lastSeq = Math.max(hub.lastSeq ?? 0, seq);
+    }
+    if (event && typeof event === 'object') {
+      this.rememberBall(hub, event as Record<string, unknown>);
     }
     for (const client of hub.clients) {
       if (client.state === 'replaying') {
