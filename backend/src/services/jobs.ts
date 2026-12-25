@@ -220,11 +220,18 @@ export class JobWorker {
 
     const writeTemplates = async () => {
       for (const ball of balls) {
-        await client.query(
+        const text = templateCommentary(ball.facts);
+        const updated = await client.query(
           `UPDATE balls SET commentary = $3, commentary_source = 'template'
             WHERE match_id = $1 AND seq = $2 AND commentary IS NULL`,
-          [matchId, ball.seq, templateCommentary(ball.facts)],
+          [matchId, ball.seq, text],
         );
+        if (updated.rowCount && updated.rowCount > 0) {
+          await this.redis.publish(
+            channelFor(this.prefix, `match:${matchId}`),
+            JSON.stringify({ type: 'commentary', matchId, seq: ball.seq, text, source: 'template' }),
+          );
+        }
       }
       // One batch covers up to 8 balls, so the other balls' own jobs (one
       // was enqueued per ball) are now redundant — close them here or the
@@ -287,12 +294,15 @@ export class JobWorker {
     for (const ball of balls) {
       const line = lines.get(ball.seq);
       if (!line) continue;
-      await client.query(
+      const updated = await client.query(
         `UPDATE balls SET commentary = $3, commentary_source = $4
           WHERE match_id = $1 AND seq = $2 AND commentary IS NULL`,
         [matchId, ball.seq, line.text, line.source],
       );
       covered.push(ball.seq);
+      // Another worker batch may have covered this ball first: never publish
+      // a line that did not win the write (avoids conflicting text on screen).
+      if (updated.rowCount === 0) continue;
       await this.redis.publish(
         channelFor(this.prefix, `match:${matchId}`),
         JSON.stringify({ type: 'commentary', matchId, seq: ball.seq, text: line.text, source: line.source }),

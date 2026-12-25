@@ -173,12 +173,18 @@ export class MatchHub {
       const atEdge = hub.lastSeq !== null && since >= hub.lastSeq;
       if (!atEdge) {
         const rows = await this.pool.query(
-          `SELECT event FROM outbox
-            WHERE channel = $1 AND published_at IS NOT NULL
-              AND (event->>'seq') IS NOT NULL AND (event->>'seq')::bigint > $2
-            ORDER BY (event->>'seq')::bigint ASC
+          `SELECT o.event || CASE
+                    WHEN b.seq IS NOT NULL
+                      THEN jsonb_build_object('commentary', b.commentary, 'commentarySource', b.commentary_source)
+                    ELSE '{}'::jsonb
+                  END AS event
+             FROM outbox o
+             LEFT JOIN balls b ON b.match_id = $3 AND b.seq = (o.event->>'seq')::bigint
+            WHERE o.channel = $1 AND o.published_at IS NOT NULL
+              AND (o.event->>'seq') IS NOT NULL AND (o.event->>'seq')::bigint > $2
+            ORDER BY (o.event->>'seq')::bigint ASC
             LIMIT 5000`,
-          [`match:${matchId}`, since],
+          [`match:${matchId}`, since, matchId],
         );
         for (const row of rows.rows) {
           if (client.state === 'closed') return;
@@ -241,10 +247,14 @@ export class MatchHub {
   }
 
   private enqueue(client: Client, event: unknown): void {
-    const seq = Number((event as { seq?: number }).seq ?? NaN);
-    if (!Number.isNaN(seq)) {
-      if (seq <= client.lastSeq) return; // at-least-once delivery: drop duplicates
-      client.lastSeq = seq;
+    // Only ball events advance the delivery cursor. Commentary events reuse
+    // their ball's seq and must pass through (they arrive after the ball).
+    if ((event as { type?: string }).type === 'ball') {
+      const seq = Number((event as { seq?: number }).seq ?? NaN);
+      if (!Number.isNaN(seq)) {
+        if (seq <= client.lastSeq) return; // at-least-once delivery: drop duplicates
+        client.lastSeq = seq;
+      }
     }
     client.queue.push(JSON.stringify(event));
     void this.drain(client);

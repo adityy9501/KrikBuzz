@@ -85,19 +85,24 @@ export function useLiveMatch(matchId: string): LiveMatchState {
   const socket = useMemo(() => new MatchSocket(matchId), [matchId]);
 
   useEffect(() => {
-    // Initial full fetch (also populates the seq baseline for the socket).
+    // Initial window at the live edge (also populates the seq baseline for
+    // the socket, so it only replays what arrives while we connect).
     let cancelled = false;
-    api
-      .balls(matchId, 0)
-      .then(({ balls: initial }) => {
+    void (async () => {
+      try {
+        const { match } = await api.match(matchId);
+        if (cancelled) return;
+        const since = Math.max(0, match.lastSeq - MAX_FEED);
+        const { balls: initial } = await api.balls(matchId, since);
         if (cancelled) return;
         mergeBalls(initial);
-        if (initial.length > 0) socket.setSeq(initial[initial.length - 1]!.seq);
-        socket.connect();
-      })
-      .catch(() => {
-        if (!cancelled) socket.connect();
-      });
+        const highest = initial.length > 0 ? initial[initial.length - 1]!.seq : match.lastSeq;
+        socket.setSeq(highest);
+      } catch {
+        if (cancelled) return;
+      }
+      socket.connect();
+    })();
 
     const offBall = socket.on('ball', (ball) => {
       mergeBalls([ball]);
