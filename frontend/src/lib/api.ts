@@ -118,6 +118,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ endpoint }),
     }),
+
+  pushTest: () =>
+    request<{ ok: boolean; delivered: number }>('/api/push/test', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
 };
 
 export function oversFromLegalBalls(legalBalls: number): string {

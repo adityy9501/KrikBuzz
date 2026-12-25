@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, getToken } from '../lib/api';
 
 type State = 'unsupported' | 'off' | 'on' | 'loading' | 'denied';
+
+const READY_TIMEOUT_MS = 8_000;
 
 function supported(): boolean {
   return (
@@ -12,12 +14,27 @@ function supported(): boolean {
   );
 }
 
+/** `navigator.serviceWorker.ready` never resolves if registration failed. */
+function serviceWorkerReady(): Promise<ServiceWorkerRegistration> {
+  return Promise.race([
+    navigator.serviceWorker.ready,
+    new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error('Service worker is not ready')), READY_TIMEOUT_MS);
+    }),
+  ]);
+}
+
 /**
- * Bell toggle for wicket push notifications. Subscribes the browser's push
- * endpoint to our API; the server sends a push on every wicket.
+ * Bell button + small status panel for wicket push notifications.
+ * Clicking the bell opens the panel; enabling subscribes this browser's push
+ * endpoint with our API; the server sends a push on every wicket.
  */
 export function PushToggle() {
   const [state, setState] = useState<State>('loading');
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!supported()) {
@@ -31,7 +48,7 @@ export function PushToggle() {
     let cancelled = false;
     (async () => {
       try {
-        const registration = await navigator.serviceWorker.ready;
+        const registration = await serviceWorkerReady();
         const existing = await registration.pushManager.getSubscription();
         if (!cancelled) setState(existing ? 'on' : 'off');
       } catch {
@@ -43,69 +60,206 @@ export function PushToggle() {
     };
   }, []);
 
-  async function toggle() {
-    if (state === 'on') {
-      setState('loading');
-      try {
-        const registration = await navigator.serviceWorker.ready;
-        const subscription = await registration.pushManager.getSubscription();
-        if (subscription) {
-          await api.pushUnsubscribe(subscription.endpoint);
-          await subscription.unsubscribe();
-        }
-        setState('off');
-      } catch {
-        setState('on');
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (event: MouseEvent | TouchEvent) => {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setOpen(false);
       }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onPointer);
+    document.addEventListener('touchstart', onPointer);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointer);
+      document.removeEventListener('touchstart', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  async function enable(): Promise<void> {
+    if (!getToken()) {
+      setMessage('Log in first to enable wicket alerts.');
       return;
     }
-    if (state !== 'off') return;
-    if (!getToken()) return; // login required; API enforces auth anyway
-    setState('loading');
+    setBusy(true);
+    setMessage(null);
     try {
       const permission = await Notification.requestPermission();
       if (permission !== 'granted') {
         setState(permission === 'denied' ? 'denied' : 'off');
+        setMessage(
+          permission === 'denied'
+            ? 'Notifications are blocked for this site.'
+            : 'Permission was not granted — click Enable again to retry.',
+        );
         return;
       }
       const { publicKey } = await api.pushPublicKey();
       if (!publicKey) {
-        setState('unsupported');
+        setMessage('Push is not configured on the server.');
         return;
       }
-      const registration = await navigator.serviceWorker.ready;
+      const registration = await serviceWorkerReady();
       const subscription = await registration.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: urlBase64ToUint8Array(publicKey),
       });
       await api.pushSubscribe(subscription.toJSON());
       setState('on');
-    } catch {
-      setState('off');
+      setMessage('Alerts enabled on this device. You will get a notification on every wicket.');
+    } catch (error) {
+      setMessage(
+        error instanceof Error && error.message
+          ? `Could not enable alerts: ${error.message}`
+          : 'Could not enable alerts — check browser notification permissions.',
+      );
+    } finally {
+      setBusy(false);
     }
   }
 
-  if (state === 'unsupported' || state === 'denied') return null;
+  async function disable(): Promise<void> {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const registration = await serviceWorkerReady();
+      const subscription = await registration.pushManager.getSubscription();
+      if (subscription) {
+        await api.pushUnsubscribe(subscription.endpoint);
+        await subscription.unsubscribe();
+      }
+      setState('off');
+      setMessage('Alerts turned off for this device.');
+    } catch (error) {
+      setMessage(error instanceof Error && error.message ? error.message : 'Could not turn off alerts.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendTest(): Promise<void> {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const result = await api.pushTest();
+      setMessage(`Test notification sent (${result.delivered} device${result.delivered === 1 ? '' : 's'}).`);
+    } catch (error) {
+      setMessage(error instanceof Error && error.message ? error.message : 'Test notification failed.');
+      if (String(error).toLowerCase().includes('not found') || String(error).toLowerCase().includes('no_subscription')) {
+        setState('off');
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const label =
-    state === 'on' ? 'Wicket alerts on' : state === 'loading' ? '…' : 'Enable wicket alerts';
+    state === 'on'
+      ? 'Wicket alerts on'
+      : state === 'loading'
+        ? 'Checking wicket alerts'
+        : state === 'denied'
+          ? 'Wicket alerts blocked'
+          : state === 'unsupported'
+            ? 'Wicket alerts unsupported'
+            : 'Enable wicket alerts';
 
   return (
-    <button
-      type="button"
-      onClick={() => void toggle()}
-      disabled={state === 'loading'}
-      aria-pressed={state === 'on'}
-      title={label}
-      className={`tab-focus rounded-full border px-2.5 py-1.5 text-sm ${
-        state === 'on'
-          ? 'border-flame-500 bg-flame-500/20 text-flame-400'
-          : 'border-white/15 text-white/70 hover:border-white/40'
-      }`}
-    >
-      <span aria-hidden="true">{state === 'on' ? '🔔' : '🔕'}</span>
-      <span className="sr-only">{label}</span>
-    </button>
+    <div ref={containerRef} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-pressed={state === 'on'}
+        aria-label={label}
+        title={label}
+        className={`tab-focus rounded-full border px-2.5 py-1.5 text-sm ${
+          state === 'on'
+            ? 'border-flame-500 bg-flame-500/20 text-flame-400'
+            : 'border-white/15 text-white/70 hover:border-white/40'
+        }`}
+      >
+        <span aria-hidden="true">{state === 'on' ? '🔔' : '🔕'}</span>
+      </button>
+      {open && (
+        <div
+          role="dialog"
+          aria-label="Wicket push notifications"
+          className="absolute right-0 z-30 mt-2 w-72 rounded-xl border border-white/15 bg-pitch-900 p-3 text-left shadow-xl"
+        >
+          <p className="text-[11px] font-bold uppercase tracking-wide text-white/60">
+            Wicket alerts
+          </p>
+          {state === 'loading' && (
+            <p className="mt-1.5 text-xs text-white/70">Checking this device…</p>
+          )}
+          {state === 'unsupported' && (
+            <p className="mt-1.5 text-xs text-white/70">
+              This browser does not support push notifications.
+            </p>
+          )}
+          {state === 'denied' && (
+            <p className="mt-1.5 text-xs text-white/70">
+              Notifications are blocked for this site. Allow them in your browser&apos;s site
+              settings, then reload.
+            </p>
+          )}
+          {(state === 'off' || state === 'on') && (
+            <p className="mt-1.5 text-xs text-white/70">
+              {state === 'on'
+                ? 'Alerts are ON for this device. You get a system notification on every wicket.'
+                : 'Get a system notification on this device whenever a wicket falls.'}
+            </p>
+          )}
+          {(state === 'off' || state === 'on') && (
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              {state === 'off' ? (
+                <button
+                  type="button"
+                  onClick={() => void enable()}
+                  disabled={busy}
+                  className="tab-focus rounded-lg bg-flame-500 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+                >
+                  {busy ? 'Enabling…' : 'Enable alerts'}
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void sendTest()}
+                    disabled={busy}
+                    className="tab-focus rounded-lg bg-flame-500 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+                  >
+                    {busy ? 'Sending…' : 'Send test'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void disable()}
+                    disabled={busy}
+                    className="tab-focus rounded-lg border border-white/15 px-3 py-1.5 text-xs font-semibold text-white/70 disabled:opacity-50"
+                  >
+                    Turn off
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+          {message && (
+            <p
+              role="status"
+              className="mt-2 rounded-lg bg-white/10 px-2 py-1.5 text-[11px] text-white/80"
+            >
+              {message}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 

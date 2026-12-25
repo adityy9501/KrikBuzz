@@ -68,6 +68,51 @@ export class PushService {
   }
 
   /**
+   * Send an immediate test notification to every subscription a user has.
+   * Also prunes subscriptions the push service reports as gone (404/410).
+   */
+  async sendTest(userId: string): Promise<{ subscriptions: number; delivered: number }> {
+    if (!this.enabled) return { subscriptions: 0, delivered: 0 };
+    const subs = (
+      await this.pool.query<{ id: number; endpoint: string; p256dh: string; auth: string }>(
+        'SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = $1',
+        [userId],
+      )
+    ).rows;
+    let delivered = 0;
+    const payload = JSON.stringify({
+      title: 'Krikbuzz Live — alerts are on',
+      body: 'You will get a notification like this every time a wicket falls.',
+      url: '/',
+    });
+    for (const sub of subs) {
+      try {
+        await sendNotification(
+          { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+          payload,
+          {
+            vapidDetails: {
+              subject: this.config.vapid.subject,
+              publicKey: this.config.vapid.publicKey,
+              privateKey: this.config.vapid.privateKey,
+            },
+            TTL: 120,
+          },
+        );
+        delivered += 1;
+      } catch (error) {
+        const statusCode = (error as { statusCode?: number }).statusCode;
+        if (statusCode === 404 || statusCode === 410) {
+          await this.pool
+            .query('DELETE FROM push_subscriptions WHERE id = $1', [sub.id])
+            .catch(() => {});
+        }
+      }
+    }
+    return { subscriptions: subs.length, delivered };
+  }
+
+  /**
    * Claim and deliver pending wicket pushes. Returns the number delivered.
    * Called on an interval by the background workers (embedded or separate).
    */

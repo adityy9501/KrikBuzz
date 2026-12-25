@@ -47,8 +47,9 @@ function MatchCentre({
   // served statically).
   useEffect(() => {
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
+      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch((error) => {
         // Offline support is a bonus; never block the app on it.
+        console.warn('Service worker registration failed', error);
       });
     }
   }, []);

@@ -367,6 +367,21 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return reply.send({ ok: true });
   });
 
+  app.post('/api/push/test', async (request, reply) => {
+    const user = await requiredAuth(request);
+    if (!push.enabled) {
+      throw new HttpError(503, 'push_disabled', 'Push notifications are not configured');
+    }
+    const result = await push.sendTest(user.id);
+    if (result.subscriptions === 0) {
+      throw new HttpError(400, 'no_subscription', 'Turn on wicket alerts in this browser first');
+    }
+    if (result.delivered === 0) {
+      throw new HttpError(502, 'push_failed', 'The push service rejected the test notification');
+    }
+    return reply.send({ ok: true, delivered: result.delivered });
+  });
+
   // ── Admin: manual simulation trigger ──────────────────────────────────────
   app.post('/api/matches/:id/simulate', async (request, reply) => {
     const { id } = request.params as { id: string };

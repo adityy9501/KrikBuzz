@@ -347,6 +347,26 @@ describe('contract: Web Push subscriptions (bonus)', () => {
     );
     expect(again.status).toBe(201); // re-subscribe works after removal
   });
+
+  it('requires auth for a test notification', async () => {
+    const res = await req('POST', '/api/push/test', {});
+    expect(res.status).toBe(401);
+  });
+
+  it('returns 400 for a test notification with no subscription', async () => {
+    const fresh = await req('POST', '/api/auth/signup', {
+      email: `push-test-${Date.now()}@test.dev`,
+      password: 'Password123!',
+      name: 'Push Test Fan',
+    });
+    const res = await req('POST', '/api/push/test', {}, fresh.json?.token as string);
+    expect(res.status).toBe(400);
+    expect(res.json?.error).toBe('no_subscription');
+  });
+
+  afterAll(async () => {
+    await req('POST', '/api/push/unsubscribe', { endpoint }, token);
+  });
 });
 
 describe('contract: Ask the match (M6)', () => {
