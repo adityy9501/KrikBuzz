@@ -4,7 +4,9 @@ import { api } from './api';
 import { MatchSocket, type SocketStatus } from './socket';
 import type { BallEvent, ChatMessage, LeaderboardRow, Match } from './types';
 
-const MAX_FEED = 300;
+const INITIAL_FEED = 300;
+const MAX_LOADED = 1500;
+const OLDER_PAGE = 30;
 const SNAPSHOT_BALLS = 60;
 
 interface MatchSnapshot {
@@ -44,6 +46,9 @@ export interface LiveMatchState {
   status: SocketStatus;
   refetchMatch: () => void;
   refreshFrom: (since: number) => Promise<void>;
+  hasMore: boolean;
+  loadingOlder: boolean;
+  loadOlder: () => Promise<number>;
 }
 
 /**
@@ -57,6 +62,9 @@ export function useLiveMatch(matchId: string): LiveMatchState {
   const [balls, setBalls] = useState<BallEvent[]>(() => snapshot?.balls ?? []);
   const [commentary, setCommentary] = useState<Map<number, CommentaryLine>>(new Map());
   const [status, setStatus] = useState<SocketStatus>('connecting');
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const loadingOlderRef = useRef(false);
   const ballsRef = useRef<Map<number, BallEvent>>(
     new Map((snapshot?.balls ?? []).map((ball) => [ball.seq, ball])),
   );
@@ -102,7 +110,7 @@ export function useLiveMatch(matchId: string): LiveMatchState {
     }
     if (!changed) return;
     const sorted = [...ballsRef.current.values()].sort((a, b) => a.seq - b.seq);
-    const trimmed = sorted.length > MAX_FEED ? sorted.slice(sorted.length - MAX_FEED) : sorted;
+    const trimmed = sorted.length > MAX_LOADED ? sorted.slice(sorted.length - MAX_LOADED) : sorted;
     if (trimmed.length < sorted.length) {
       // Drop evicted seqs from the map so memory stays bounded.
       const keep = new Set(trimmed.map((b) => b.seq));
@@ -116,7 +124,7 @@ export function useLiveMatch(matchId: string): LiveMatchState {
   const refreshFrom = useCallback(
     async (since: number) => {
       try {
-        const { balls: missed } = await api.balls(matchId, since);
+        const { balls: missed } = await api.balls(matchId, { since, limit: INITIAL_FEED });
         mergeBalls(missed);
       } catch {
         // The socket keeps retrying; next event or refetch will reconcile.
@@ -125,25 +133,51 @@ export function useLiveMatch(matchId: string): LiveMatchState {
     [matchId, mergeBalls],
   );
 
+  const loadOlder = useCallback(async (): Promise<number> => {
+    if (loadingOlderRef.current) return 0;
+    const seqs = [...ballsRef.current.keys()];
+    if (seqs.length === 0) return 0;
+    const before = Math.min(...seqs);
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    try {
+      const page = await api.balls(matchId, { before, limit: OLDER_PAGE });
+      if (page.balls.length > 0) mergeBalls(page.balls);
+      setHasMore(Boolean(page.hasMore));
+      return page.balls.length;
+    } catch {
+      return 0;
+    } finally {
+      loadingOlderRef.current = false;
+      setLoadingOlder(false);
+    }
+  }, [matchId, mergeBalls]);
+
   const socket = useMemo(() => new MatchSocket(matchId), [matchId]);
 
   useEffect(() => {
     // Initial window at the live edge (also populates the seq baseline for
     // the socket, so it only replays what arrives while we connect).
     let cancelled = false;
+    const loadInitial = async (): Promise<void> => {
+      const { match } = await api.match(matchId);
+      if (cancelled) return;
+      const since = Math.max(0, match.lastSeq - INITIAL_FEED);
+      const page = await api.balls(matchId, { since, limit: INITIAL_FEED });
+      if (cancelled) return;
+      mergeBalls(page.balls);
+      setHasMore(Boolean(page.hasMore));
+      const highest =
+        page.balls.length > 0 ? page.balls[page.balls.length - 1]!.seq : match.lastSeq;
+      socket.setSeq(highest);
+    };
     void (async () => {
       try {
-        const { match } = await api.match(matchId);
-        if (cancelled) return;
-        const since = Math.max(0, match.lastSeq - MAX_FEED);
-        const { balls: initial } = await api.balls(matchId, since);
-        if (cancelled) return;
-        mergeBalls(initial);
-        const highest = initial.length > 0 ? initial[initial.length - 1]!.seq : match.lastSeq;
-        socket.setSeq(highest);
+        await loadInitial();
       } catch {
         if (cancelled) return;
       }
+      if (cancelled) return;
       socket.connect();
     })();
 
@@ -187,11 +221,14 @@ export function useLiveMatch(matchId: string): LiveMatchState {
       );
     });
     const offChat = socket.on('chat', ({ message }) => {
-      queryClient.setQueryData<{ messages: ChatMessage[] }>(['chat', matchId], (prev) => {
-        if (!prev) return prev;
-        if (prev.messages.some((m) => m.id === message.id)) return prev;
-        return { messages: [...prev.messages, message] };
-      });
+      queryClient.setQueryData<{ messages: ChatMessage[]; hasMore?: boolean }>(
+        ['chat', matchId],
+        (prev) => {
+          if (!prev) return prev;
+          if (prev.messages.some((m) => m.id === message.id)) return prev;
+          return { ...prev, messages: [...prev.messages, message] };
+        },
+      );
     });
     const offLeaderboard = socket.on('leaderboard', () => {
       void queryClient.invalidateQueries({ queryKey: ['leaderboard', matchId] });
@@ -205,10 +242,11 @@ export function useLiveMatch(matchId: string): LiveMatchState {
       commentaryRef.current.clear();
       setBalls([]);
       setCommentary(new Map());
+      setHasMore(false);
       void queryClient.invalidateQueries({ queryKey: ['match', matchId] });
       void queryClient.invalidateQueries({ queryKey: ['leaderboard', matchId] });
       void queryClient.invalidateQueries({ queryKey: ['summaries', matchId] });
-      void refreshFrom(0);
+      void loadInitial().catch(() => {});
     });
     const offStatus = socket.on('status', setStatus);
     socket.setGapHandler((since) => void refreshFrom(since));
@@ -241,6 +279,9 @@ export function useLiveMatch(matchId: string): LiveMatchState {
     status,
     refetchMatch: () => void matchQuery.refetch(),
     refreshFrom,
+    hasMore,
+    loadingOlder,
+    loadOlder,
   };
 }
 

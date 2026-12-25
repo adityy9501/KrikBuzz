@@ -214,13 +214,37 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   app.get('/api/matches/:id/balls', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const query = request.query as { since?: string };
-    const since = query.since ? Math.max(0, Number.parseInt(query.since, 10) || 0) : 0;
-    const result = await pool.query<BallRow>(
-      `SELECT * FROM balls WHERE match_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT 2000`,
-      [id, since],
-    );
-    return reply.send({ balls: result.rows.map(serialiseBall) });
+    const query = request.query as { since?: string; before?: string; limit?: string };
+    const sinceRaw = query.since ? Number.parseInt(query.since, 10) : Number.NaN;
+    const since = Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : 0;
+    const beforeRaw = query.before ? Number.parseInt(query.before, 10) : Number.NaN;
+    const before = Number.isFinite(beforeRaw) && beforeRaw > 0 ? beforeRaw : null;
+    const limitRaw = query.limit ? Number.parseInt(query.limit, 10) : Number.NaN;
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(500, limitRaw) : 200;
+
+    // Newest-first page, then reversed so callers always get ascending seq.
+    // `since` = live catch-up cursor; `before` = older-history cursor.
+    const rows = (
+      await pool.query<BallRow>(
+        `SELECT * FROM balls
+          WHERE match_id = $1 AND seq > $2 AND ($3::bigint IS NULL OR seq < $3)
+          ORDER BY seq DESC
+          LIMIT $4`,
+        [id, since, before, limit + 1],
+      )
+    ).rows;
+    const hasDroppedOlder = rows.length > limit;
+    const kept = hasDroppedOlder ? rows.slice(0, limit) : rows;
+    let hasMore = hasDroppedOlder;
+    if (!hasMore && kept.length > 0) {
+      const oldest = kept[kept.length - 1]!.seq;
+      const older = await pool.query<{ more: boolean }>(
+        'SELECT EXISTS(SELECT 1 FROM balls WHERE match_id = $1 AND seq < $2) AS more',
+        [id, oldest],
+      );
+      hasMore = Boolean(older.rows[0]?.more);
+    }
+    return reply.send({ balls: kept.reverse().map(serialiseBall), hasMore });
   });
 
   app.get('/api/matches/:id/summaries', async (request, reply) => {
@@ -273,7 +297,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   // ── Chat ──────────────────────────────────────────────────────────────────
   app.get('/api/matches/:id/chat', async (request, reply) => {
     const { id } = request.params as { id: string };
-    return reply.send({ messages: await recentChat(pool, id) });
+    const query = request.query as { before?: string; limit?: string };
+    const before = typeof query.before === 'string' && query.before.length > 0 ? query.before : undefined;
+    if (before && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(before)) {
+      throw new HttpError(400, 'invalid_cursor', 'before must be a message id');
+    }
+    const limitRaw = query.limit ? Number.parseInt(query.limit, 10) : Number.NaN;
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(100, limitRaw) : 50;
+    const page = await recentChat(pool, id, { before, limit });
+    return reply.send(page);
   });
 
   app.post('/api/matches/:id/chat', async (request, reply) => {

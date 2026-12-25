@@ -159,7 +159,7 @@ reaches both instances < 1s and reconnect cross-instance replays.
 | Outbox replay enriched by join on `balls` | Replay query costs a join, but reconnecting clients receive commentary too; skipped entirely at the live edge |
 | Retention of last 10 loops | Old history unavailable after ~30 min, in exchange for bounded storage on free tier and clean UI/summaries; all features are loop-scoped so nothing breaks |
 | Offline snapshot in localStorage | Only last scorecard + 60 balls, not full offline actions; enough for the bonus "offline scorecard" while keeping data RLS-free and tiny |
-| `balls?since=` LIMIT 2000 | Safety cap for abuse; with retention the live dataset is < 1000 balls so no client hits it |
+| Pagination (balls + chat) | `balls` returns the newest page ascending (default 200, max 500) + `hasMore`; `before=<seq>` pages older history. `chat` keyset-pages on `(created_at, id)` with `before=<messageId>`. UI renders 15 balls at a time with "Show older"/"Load older events" and a "Back to latest" control; loaded balls are capped at 1500 in memory |
 
 ## What breaks first at 100,000 fans
 

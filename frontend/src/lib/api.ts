@@ -70,8 +70,16 @@ export const api = {
 
   match: (id: string) => request<{ match: Match }>(`/api/matches/${id}`),
 
-  balls: (id: string, since: number) =>
-    request<{ balls: BallEvent[] }>(`/api/matches/${id}/balls?since=${since}`),
+  balls: (id: string, opts: { since?: number; before?: number; limit?: number } = {}) => {
+    const params = new URLSearchParams();
+    if (opts.since !== undefined) params.set('since', String(opts.since));
+    if (opts.before !== undefined) params.set('before', String(opts.before));
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+    const query = params.toString();
+    return request<{ balls: BallEvent[]; hasMore?: boolean }>(
+      `/api/matches/${id}/balls${query ? `?${query}` : ''}`,
+    );
+  },
 
   predict: (id: string, body: { innings: number; over: number; bucket: '0-5' | '6-10' | '11+' }) =>
     request<{ points: null; bucket: string; innings: number; over: number }>(
@@ -86,7 +94,15 @@ export const api = {
 
   leaderboard: (id: string) => request<{ leaderboard: LeaderboardRow[] }>(`/api/matches/${id}/leaderboard`),
 
-  chat: (id: string) => request<{ messages: ChatMessage[] }>(`/api/matches/${id}/chat`),
+  chat: (id: string, opts: { before?: string; limit?: number } = {}) => {
+    const params = new URLSearchParams();
+    if (opts.before) params.set('before', opts.before);
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+    const query = params.toString();
+    return request<{ messages: ChatMessage[]; hasMore?: boolean }>(
+      `/api/matches/${id}/chat${query ? `?${query}` : ''}`,
+    );
+  },
 
   sendChat: (id: string, text: string) =>
     request<{ message: ChatMessage }>(`/api/matches/${id}/chat`, {

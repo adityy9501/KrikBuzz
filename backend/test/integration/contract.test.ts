@@ -156,6 +156,41 @@ describe('contract: matches and balls (M2)', () => {
       expect(later[i]!.seq).toBe(later[i - 1]!.seq + 1);
     }
   });
+
+  it('paginates balls with before + limit and reports hasMore', async () => {
+    const latest = await req('GET', '/api/matches/demo/balls?limit=5');
+    expect(latest.status).toBe(200);
+    const newest = latest.json?.balls as Array<{ seq: number }>;
+    expect(newest.length).toBeGreaterThan(0);
+    expect(newest.length).toBeLessThanOrEqual(5);
+    expect(typeof latest.json?.hasMore).toBe('boolean');
+    for (let i = 1; i < newest.length; i += 1) {
+      expect(newest[i]!.seq).toBeGreaterThan(newest[i - 1]!.seq);
+    }
+
+    const cursor = newest[0]!.seq;
+    const older = await req('GET', `/api/matches/demo/balls?before=${cursor}&limit=5`);
+    expect(older.status).toBe(200);
+    const olderBalls = older.json?.balls as Array<{ seq: number }>;
+    expect(olderBalls.length).toBeLessThanOrEqual(5);
+    expect(olderBalls.every((ball) => ball.seq < cursor)).toBe(true);
+    for (let i = 1; i < olderBalls.length; i += 1) {
+      expect(olderBalls[i]!.seq).toBe(olderBalls[i - 1]!.seq + 1);
+    }
+    if (olderBalls.length > 0) {
+      expect(olderBalls[olderBalls.length - 1]!.seq).toBe(cursor - 1);
+    }
+  });
+
+  it('caps the balls limit and keeps ascending order', async () => {
+    const res = await req('GET', '/api/matches/demo/balls?since=0&limit=9999');
+    expect(res.status).toBe(200);
+    const balls = res.json?.balls as Array<{ seq: number }>;
+    expect(balls.length).toBeLessThanOrEqual(500);
+    for (let i = 1; i < balls.length; i += 1) {
+      expect(balls[i]!.seq).toBeGreaterThan(balls[i - 1]!.seq);
+    }
+  });
 });
 
 describe('contract: predictions and leaderboard (M4)', () => {
@@ -288,6 +323,33 @@ describe('contract: chat, moderation, rate limit (M5)', () => {
     expect(
       (await req('POST', '/api/matches/demo/chat', { text: 'x'.repeat(300) }, token)).status,
     ).toBe(400);
+  });
+
+  it('paginates chat history with before and hasMore', async () => {
+    const latest = await req('GET', '/api/matches/demo/chat?limit=2');
+    expect(latest.status).toBe(200);
+    const messages = latest.json?.messages as Array<{ id: string; createdAt: string }>;
+    expect(Array.isArray(messages)).toBe(true);
+    expect(messages.length).toBeLessThanOrEqual(2);
+    expect(typeof latest.json?.hasMore).toBe('boolean');
+    if (messages.length > 0) {
+      for (let i = 1; i < messages.length; i += 1) {
+        expect(messages[i]!.createdAt >= messages[i - 1]!.createdAt).toBe(true);
+      }
+      if (latest.json?.hasMore) {
+        const cursor = messages[0]!.id;
+        const older = await req('GET', `/api/matches/demo/chat?before=${cursor}&limit=2`);
+        expect(older.status).toBe(200);
+        const olderMessages = older.json?.messages as Array<{ id: string; createdAt: string }>;
+        expect(olderMessages.length).toBeLessThanOrEqual(2);
+        expect(olderMessages.every((message) => message.id !== cursor)).toBe(true);
+        expect(
+          olderMessages.every((message) => message.createdAt <= messages[0]!.createdAt),
+        ).toBe(true);
+      }
+    }
+    const bad = await req('GET', '/api/matches/demo/chat?before=not-a-uuid');
+    expect(bad.status).toBe(400);
   });
 });
 

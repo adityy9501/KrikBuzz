@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useChatHistory } from '../lib/useLiveMatch';
@@ -17,20 +25,70 @@ export function ChatPanel({ matchId }: Props) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [olderMessages, setOlderMessages] = useState<ChatMessage[]>([]);
+  const [hasMoreOlder, setHasMoreOlder] = useState<boolean | undefined>(undefined);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
+  const scrollAnchor = useRef<{ height: number; top: number } | null>(null);
 
-  const messages = data?.messages ?? [];
+  const liveMessages = data?.messages ?? [];
+  const messages = useMemo(() => {
+    const byId = new Map<string, ChatMessage>();
+    for (const message of olderMessages) byId.set(message.id, message);
+    for (const message of liveMessages) byId.set(message.id, message);
+    return [...byId.values()].sort(
+      (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+    );
+  }, [olderMessages, liveMessages]);
+  const hasMore = hasMoreOlder ?? data?.hasMore ?? false;
+
+  useEffect(() => {
+    setOlderMessages([]);
+    setHasMoreOlder(undefined);
+  }, [matchId]);
 
   useEffect(() => {
     if (stickToBottom.current) bottomRef.current?.scrollIntoView({ block: 'end' });
   }, [messages.length]);
 
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    const anchor = scrollAnchor.current;
+    if (!el || !anchor) return;
+    scrollAnchor.current = null;
+    el.scrollTop = el.scrollHeight - anchor.height + anchor.top;
+  }, [olderMessages.length]);
+
   function onScroll() {
     const el = listRef.current;
     if (!el) return;
     stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  }
+
+  async function loadOlderMessages(): Promise<void> {
+    const first = messages[0];
+    if (!first || loadingOlder) return;
+    const el = listRef.current;
+    if (el) {
+      scrollAnchor.current = { height: el.scrollHeight, top: el.scrollTop };
+      stickToBottom.current = false;
+    }
+    setLoadingOlder(true);
+    try {
+      const page = await api.chat(matchId, { before: first.id, limit: 30 });
+      setOlderMessages((previous) => {
+        const seen = new Set(previous.map((message) => message.id));
+        return [...page.messages.filter((message) => !seen.has(message.id)), ...previous];
+      });
+      setHasMoreOlder(Boolean(page.hasMore));
+    } catch {
+      scrollAnchor.current = null;
+      // Keep the current view; the user can tap "Load older messages" again.
+    } finally {
+      setLoadingOlder(false);
+    }
   }
 
   async function onSubmit(event: FormEvent) {
@@ -44,11 +102,14 @@ export function ChatPanel({ matchId }: Props) {
     setSending(true);
     try {
       const { message } = await api.sendChat(matchId, text.trim());
-      queryClient.setQueryData<{ messages: ChatMessage[] }>(['chat', matchId], (prev) => {
-        if (!prev) return prev;
-        if (prev.messages.some((m) => m.id === message.id)) return prev;
-        return { messages: [...prev.messages, message] };
-      });
+      queryClient.setQueryData<{ messages: ChatMessage[]; hasMore?: boolean }>(
+        ['chat', matchId],
+        (prev) => {
+          if (!prev) return prev;
+          if (prev.messages.some((m) => m.id === message.id)) return prev;
+          return { ...prev, messages: [...prev.messages, message] };
+        },
+      );
       setText('');
       stickToBottom.current = true;
     } catch (err) {
@@ -98,6 +159,18 @@ export function ChatPanel({ matchId }: Props) {
         )}
         {!isLoading && !isError && messages.length === 0 && (
           <p className="text-sm text-white/45">No messages yet — say hello to the pavilion.</p>
+        )}
+        {!isLoading && !isError && hasMore && (
+          <div className="text-center">
+            <button
+              type="button"
+              onClick={() => void loadOlderMessages()}
+              disabled={loadingOlder}
+              className="tab-focus rounded-full border border-white/15 px-3 py-1 text-xs font-semibold text-white/60 hover:border-white/40 disabled:opacity-50"
+            >
+              {loadingOlder ? 'Loading older…' : 'Load older messages'}
+            </button>
+          </div>
         )}
         {messages.map((message) => {
           const mine = message.userId === user?.id;

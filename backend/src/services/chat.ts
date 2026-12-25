@@ -81,23 +81,67 @@ interface ChatMessageRow {
   created_at: Date;
 }
 
-export async function recentChat(pool: DbPool, matchId: string, limit = 50): Promise<ChatMessage[]> {
+export interface ChatPage {
+  messages: ChatMessage[];
+  hasMore: boolean;
+}
+
+function serialiseMessage(row: ChatMessageRow & { name: string }): ChatMessage {
+  return {
+    id: row.id,
+    matchId: row.match_id,
+    userId: row.user_id,
+    name: row.name,
+    text: row.text,
+    createdAt: row.created_at.toISOString(),
+  };
+}
+
+export async function recentChat(
+  pool: DbPool,
+  matchId: string,
+  options: { limit?: number; before?: string } = {},
+): Promise<ChatPage> {
+  const limit = Math.min(100, Math.max(1, options.limit ?? 50));
+  const before = options.before;
+
+  if (before) {
+    // Keyset cursor on (created_at, id) so same-millisecond messages never
+    // get skipped or duplicated across pages.
+    const anchor = (
+      await pool.query<{ id: string; created_at: Date }>(
+        'SELECT id, created_at FROM chat_messages WHERE id = $1 AND match_id = $2',
+        [before, matchId],
+      )
+    ).rows[0];
+    if (!anchor) return { messages: [], hasMore: false };
+    const result = await pool.query<ChatMessageRow & { name: string }>(
+      `SELECT c.id, c.match_id, c.user_id, c.text, c.created_at, u.name
+         FROM chat_messages c JOIN users u ON u.id = c.user_id
+        WHERE c.match_id = $1
+          AND (c.created_at, c.id) < ($2, $3)
+        ORDER BY c.created_at DESC, c.id DESC
+        LIMIT $4`,
+      [matchId, anchor.created_at, anchor.id, limit + 1],
+    );
+    const hasMore = result.rows.length > limit;
+    return {
+      messages: result.rows.slice(0, limit).map(serialiseMessage).reverse(),
+      hasMore,
+    };
+  }
+
   const result = await pool.query<ChatMessageRow & { name: string }>(
     `SELECT c.id, c.match_id, c.user_id, c.text, c.created_at, u.name
        FROM chat_messages c JOIN users u ON u.id = c.user_id
       WHERE c.match_id = $1
-      ORDER BY c.created_at DESC
+      ORDER BY c.created_at DESC, c.id DESC
       LIMIT $2`,
-    [matchId, limit],
+    [matchId, limit + 1],
   );
-  return result.rows
-    .map((row) => ({
-      id: row.id,
-      matchId: row.match_id,
-      userId: row.user_id,
-      name: row.name,
-      text: row.text,
-      createdAt: row.created_at.toISOString(),
-    }))
-    .reverse();
+  const hasMore = result.rows.length > limit;
+  return {
+    messages: result.rows.slice(0, limit).map(serialiseMessage).reverse(),
+    hasMore,
+  };
 }

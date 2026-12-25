@@ -67,7 +67,13 @@ function MatchCentre({
               </button>
             </div>
           )}
-          <BallFeed balls={live.balls} commentary={live.commentary} />
+          <BallFeed
+            balls={live.balls}
+            commentary={live.commentary}
+            hasMore={live.hasMore}
+            loadingOlder={live.loadingOlder}
+            onLoadOlder={live.loadOlder}
+          />
           <SummariesPanel matchId={MATCH_ID} />
         </div>
       ),
