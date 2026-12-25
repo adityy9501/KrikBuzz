@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from './lib/api';
 import { useAuth } from './lib/auth';
@@ -14,6 +14,7 @@ import { ConnectionBanner } from './components/ConnectionBanner';
 import { SummariesPanel } from './components/SummariesPanel';
 import { TabBar, type TabId } from './components/TabBar';
 import { PushToggle } from './components/PushToggle';
+import { localAlertsEnabled, showBrowserNotification } from './lib/alerts';
 
 const MATCH_ID = 'demo';
 
@@ -41,6 +42,23 @@ function MatchCentre({
   const [tab, setTab] = useState<TabId>('live');
   const live = useLiveMatch(MATCH_ID);
   const latestBall = live.balls[live.balls.length - 1];
+  const notifiedSeqRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!latestBall) return;
+    if (notifiedSeqRef.current === null) {
+      notifiedSeqRef.current = latestBall.seq;
+      return;
+    }
+    if (latestBall.seq <= notifiedSeqRef.current) return;
+    notifiedSeqRef.current = latestBall.seq;
+    if (!latestBall.isWicket || !localAlertsEnabled()) return;
+    const dismissed = latestBall.dismissedBatter ?? latestBall.striker;
+    showBrowserNotification(`WICKET! ${dismissed} is gone`, {
+      body: `${latestBall.wicketType ?? 'Out'} — ${latestBall.score.runs}/${latestBall.score.wickets} after over ${latestBall.over + 1}`,
+      tag: `krikbuzz-wicket-${latestBall.seq}`,
+    });
+  }, [latestBall]);
 
   // Register the service worker whenever the browser supports it (needed for
   // the push bell's subscription flow; harmless in dev where public/sw.js is

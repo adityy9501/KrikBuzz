@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, getToken } from '../lib/api';
+import { localAlertsEnabled, setLocalAlertsEnabled, showBrowserNotification } from '../lib/alerts';
 
-type State = 'unsupported' | 'off' | 'on' | 'loading' | 'denied';
+type State = 'unsupported' | 'off' | 'on' | 'local' | 'loading' | 'denied';
+
+const PUSH_HINT =
+  'Browser push service failed. Real background push needs the OS push service: try Chrome/Firefox, or check Windows Settings → System → Notifications → allow Microsoft Edge. In-tab alerts work while this tab stays open.';
 
 const READY_TIMEOUT_MS = 8_000;
 
@@ -50,9 +54,12 @@ export function PushToggle() {
       try {
         const registration = await serviceWorkerReady();
         const existing = await registration.pushManager.getSubscription();
-        if (!cancelled) setState(existing ? 'on' : 'off');
+        if (cancelled) return;
+        if (existing) setState('on');
+        else if (localAlertsEnabled()) setState('local');
+        else setState('off');
       } catch {
-        if (!cancelled) setState('off');
+        if (!cancelled) setState(localAlertsEnabled() ? 'local' : 'off');
       }
     })();
     return () => {
@@ -109,14 +116,25 @@ export function PushToggle() {
         applicationServerKey: urlBase64ToUint8Array(publicKey),
       });
       await api.pushSubscribe(subscription.toJSON());
+      setLocalAlertsEnabled(false);
       setState('on');
       setMessage('Alerts enabled on this device. You will get a notification on every wicket.');
     } catch (error) {
-      setMessage(
-        error instanceof Error && error.message
-          ? `Could not enable alerts: ${error.message}`
-          : 'Could not enable alerts — check browser notification permissions.',
-      );
+      const reason = error instanceof Error ? error.message : String(error);
+      if (
+        Notification.permission === 'granted' &&
+        /push service|registration failed|abort|network/i.test(reason)
+      ) {
+        setLocalAlertsEnabled(true);
+        setState('local');
+        const shown = showBrowserNotification('Krikbuzz Live — in-tab alerts on', {
+          body: 'Browser push is unavailable here, so wickets will notify you while this tab is open.',
+          tag: 'krikbuzz-alerts-test',
+        });
+        setMessage(shown ? PUSH_HINT : 'Could not show a notification — check OS notification settings.');
+      } else {
+        setMessage(reason ? `Could not enable alerts: ${reason}` : 'Could not enable alerts.');
+      }
     } finally {
       setBusy(false);
     }
@@ -126,12 +144,15 @@ export function PushToggle() {
     setBusy(true);
     setMessage(null);
     try {
-      const registration = await serviceWorkerReady();
-      const subscription = await registration.pushManager.getSubscription();
-      if (subscription) {
-        await api.pushUnsubscribe(subscription.endpoint);
-        await subscription.unsubscribe();
+      if (state !== 'local') {
+        const registration = await serviceWorkerReady();
+        const subscription = await registration.pushManager.getSubscription();
+        if (subscription) {
+          await api.pushUnsubscribe(subscription.endpoint);
+          await subscription.unsubscribe();
+        }
       }
+      setLocalAlertsEnabled(false);
       setState('off');
       setMessage('Alerts turned off for this device.');
     } catch (error) {
@@ -145,6 +166,14 @@ export function PushToggle() {
     setBusy(true);
     setMessage(null);
     try {
+      if (state === 'local') {
+        const shown = showBrowserNotification('Krikbuzz Live — alerts are on', {
+          body: 'You will get a notification like this every time a wicket falls while this tab is open.',
+          tag: 'krikbuzz-alerts-test',
+        });
+        setMessage(shown ? 'Test notification shown by this tab.' : 'Could not show a notification — check OS settings.');
+        return;
+      }
       const result = await api.pushTest();
       setMessage(`Test notification sent (${result.delivered} device${result.delivered === 1 ? '' : 's'}).`);
     } catch (error) {
@@ -160,13 +189,15 @@ export function PushToggle() {
   const label =
     state === 'on'
       ? 'Wicket alerts on'
-      : state === 'loading'
-        ? 'Checking wicket alerts'
-        : state === 'denied'
-          ? 'Wicket alerts blocked'
-          : state === 'unsupported'
-            ? 'Wicket alerts unsupported'
-            : 'Enable wicket alerts';
+      : state === 'local'
+        ? 'In-tab wicket alerts on'
+        : state === 'loading'
+          ? 'Checking wicket alerts'
+          : state === 'denied'
+            ? 'Wicket alerts blocked'
+            : state === 'unsupported'
+              ? 'Wicket alerts unsupported'
+              : 'Enable wicket alerts';
 
   return (
     <div ref={containerRef} className="relative">
@@ -175,16 +206,18 @@ export function PushToggle() {
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-pressed={state === 'on'}
+        aria-pressed={state === 'on' || state === 'local'}
         aria-label={label}
         title={label}
         className={`tab-focus rounded-full border px-2.5 py-1.5 text-sm ${
           state === 'on'
             ? 'border-flame-500 bg-flame-500/20 text-flame-400'
-            : 'border-white/15 text-white/70 hover:border-white/40'
+            : state === 'local'
+              ? 'border-flame-500/60 bg-flame-500/10 text-flame-300'
+              : 'border-white/15 text-white/70 hover:border-white/40'
         }`}
       >
-        <span aria-hidden="true">{state === 'on' ? '🔔' : '🔕'}</span>
+        <span aria-hidden="true">{state === 'on' || state === 'local' ? '🔔' : '🔕'}</span>
       </button>
       {open && (
         <div
@@ -209,14 +242,19 @@ export function PushToggle() {
               settings, then reload.
             </p>
           )}
-          {(state === 'off' || state === 'on') && (
+          {(state === 'off' || state === 'on' || state === 'local') && (
             <p className="mt-1.5 text-xs text-white/70">
               {state === 'on'
                 ? 'Alerts are ON for this device. You get a system notification on every wicket.'
-                : 'Get a system notification on this device whenever a wicket falls.'}
+                : state === 'local'
+                  ? 'In-tab alerts are ON this device. Wickets notify you while this tab stays open.'
+                  : 'Get a system notification on this device whenever a wicket falls.'}
             </p>
           )}
-          {(state === 'off' || state === 'on') && (
+          {state === 'local' && (
+            <p className="mt-1.5 text-[11px] leading-snug text-white/50">{PUSH_HINT}</p>
+          )}
+          {(state === 'off' || state === 'on' || state === 'local') && (
             <div className="mt-2.5 flex flex-wrap gap-2">
               {state === 'off' ? (
                 <button

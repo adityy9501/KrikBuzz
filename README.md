@@ -203,7 +203,7 @@ node scripts/loadtest.mjs 50   # fan-out p50/p95/max, fails if p95 > 1s
 | M7 responsive PWA, loading/empty/error states | live |
 | G1 two hubs via Redis pub/sub | proven (`scripts/g1-two-instances.mjs`) |
 | G2 AI innings summary + 3 highlights | live |
-| Bonus: wicket push, offline PWA, voice Ask | live |
+| Bonus: wicket push (+ in-tab alert fallback when the browser push service is unavailable), offline PWA, voice Ask | live |
 
 ## AI usage log
 
