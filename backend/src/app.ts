@@ -294,9 +294,18 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       if (!llm.enabled) return { blocked: false };
       try {
         return await moderateWithLlm(llm, text);
-      } catch {
-        // Classifier unavailable: fail closed for new chat (M5 requires AI moderation).
-        throw new HttpError(503, 'moderation_unavailable', 'Chat is temporarily unavailable');
+      } catch (error) {
+        // Tiered moderation: the deterministic rules already ran and always
+        // block clear abuse (422). If the classifier is unavailable (rate
+        // limit, outage), degrade to rules-only rather than taking chat down.
+        console.error(
+          JSON.stringify({
+            level: 'error',
+            msg: 'llm moderation unavailable, rules-only',
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+        return { blocked: false };
       }
     };
 

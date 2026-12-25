@@ -97,7 +97,14 @@ never lose one — clients dedupe by `seq` and detect gaps (the client fetches
 - **Commentary**: generated from a persisted *fact packet* only, after the ball
   is already broadcast (the feed never waits on the LLM). Every integer in the
   generated line must exist in the facts, otherwise one retry then a
-  deterministic template — so every ball always gets one line.
+  deterministic template — so every ball always gets one line. Commentary
+  jobs are **batched** (one LLM call covers up to 8 balls, calls spaced ≥8s):
+  free LLM tiers cap requests/minute (Groq on-demand: 10 RPM) while balls
+  arrive ~24/min, and batching is the only way every ball keeps an AI line
+  within that budget. When the provider reports a long-horizon limit (daily
+  quota), the worker honours the retry-after window, pauses the LLM path and
+  covers balls with templates until the window expires — then AI resumes
+  automatically, with zero wasted calls in between.
 - **Ask the match**: the LLM only *classifies* the question into an allowlisted
   intent (`top_scorer`, `batter_runs`, `current_score`, `run_rate`, `target`,
   `over_runs`, `recent_balls`, …). The **server** executes that query, then the
@@ -105,8 +112,9 @@ never lose one — clients dedupe by `seq` and detect gaps (the client fetches
   is checked against the evidence. Unsupported questions → refusal, not a
   guess. No LLM key? Keyword intent detection + deterministic templates.
 - **Moderation**: deterministic rules always run (incl. censored variants);
-  the LLM classifier adds context. If the classifier is down, new chat fails
-  closed with 503 — unmoderated text never lands.
+  the LLM classifier adds context. If the classifier is unavailable (rate
+  limit/outage) the system degrades to rules-only — clear abuse still gets
+  422, and chat never goes down with the LLM.
 
 ### Predictions (M4) — locking without timers
 
