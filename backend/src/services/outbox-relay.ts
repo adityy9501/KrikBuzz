@@ -44,11 +44,18 @@ export async function runOutboxRelay(
         continue;
       }
 
+      const ids: number[] = [];
       for (const row of rows.rows) {
         if (signal.aborted) return;
         await redis.publish(channelFor(prefix, row.channel), JSON.stringify(row.event));
-        await client.query('UPDATE outbox SET published_at = now() WHERE id = $1', [row.id]);
+        ids.push(row.id);
       }
+      // One round-trip for the whole batch; rows republished after a crash are
+      // deduplicated by clients using seq.
+      await client.query(
+        'UPDATE outbox SET published_at = now() WHERE published_at IS NULL AND id = ANY($1::bigint[])',
+        [ids],
+      );
     }
   } finally {
     if (locked) await client.query('SELECT pg_advisory_unlock($1)', [RELAY_LOCK_ID]).catch(() => {});

@@ -83,15 +83,10 @@ export class DemoSimulator {
       if (!match) return false;
 
       const outcome = randomOutcome();
-      await recordDelivery(this.pool, { matchId: match.id, ...outcome });
+      const result = await recordDelivery(this.pool, { matchId: match.id, ...outcome });
 
       // When the match finishes, start the next looping round.
-      const after = (
-        await this.pool.query<{ status: string }>('SELECT status FROM matches WHERE id = $1', [
-          match.id,
-        ])
-      ).rows[0];
-      if (after?.status === 'finished') {
+      if (result.matchFinished) {
         await this.startNextLoop(match.id);
       }
       return true;
@@ -235,20 +230,31 @@ export class DemoSimulator {
   async start(signal: AbortSignal): Promise<void> {
     if (this.running) return;
     this.running = true;
+    // Fixed cadence: the interval is measured start-to-start, so a slow DB
+    // round-trip does not push the next ball past the 3-second PRD bound.
     while (!signal.aborted) {
+      const startedAt = Date.now();
       try {
         await this.tick();
       } catch (error) {
         console.error(JSON.stringify({ level: 'error', msg: 'simulator tick failed', error: String(error) }));
       }
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, this.intervalMs);
-        signal.addEventListener('abort', () => {
-          clearTimeout(timer);
-          resolve();
-        }, { once: true });
-      });
+      const waitMs = Math.max(0, this.intervalMs - (Date.now() - startedAt));
+      if (waitMs > 0) await sleep(waitMs, signal);
     }
     this.running = false;
   }
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+  });
 }

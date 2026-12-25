@@ -54,16 +54,31 @@ async function main() {
 
   console.log(`[loadtest] all ${CLIENT_COUNT} connected; sampling ${SAMPLE_BALLS} balls…`);
 
-  // Wait until every client has observed SAMPLE_BALLS distinct balls.
+  // Clients connect one by one, so balls that occur during the handshake are
+  // replayed at connect time and arrive at different times. Wait for the
+  // connect-time replay to settle, then only measure balls after the newest
+  // seq anyone has seen: those are live fan-out to every connected client.
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const afterConnect = await fetch(`${HTTP_BASE}/api/matches/demo`).then((r) => r.json());
+  const baseline = Math.max(
+    edge,
+    afterConnect.match.lastSeq,
+    ...clients.flatMap((c) => [...c.arrivals.keys()]),
+  );
+
+  const observedAfter = () => {
+    const seqs = new Set();
+    for (const client of clients) {
+      for (const seq of client.arrivals.keys()) if (seq > baseline) seqs.add(seq);
+    }
+    return [...seqs].sort((a, b) => a - b);
+  };
+
+  // Wait until every client has observed SAMPLE_BALLS live balls after baseline.
   const deadline = Date.now() + 120_000;
   let sampled = 0;
   while (Date.now() < deadline) {
-    const seqs = new Set();
-    for (const client of clients) for (const seq of client.arrivals.keys()) seqs.add(seq);
-    const complete = [...seqs]
-      .sort((a, b) => a - b)
-      .slice(-SAMPLE_BALLS)
-      .filter((seq) => clients.every((c) => c.arrivals.has(seq)));
+    const complete = observedAfter().filter((seq) => clients.every((c) => c.arrivals.has(seq)));
     sampled = complete.length;
     if (sampled >= SAMPLE_BALLS) break;
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -74,9 +89,7 @@ async function main() {
     process.exit(1);
   }
 
-  const allSeqs = [...new Set(clients.flatMap((c) => [...c.arrivals.keys()]))]
-    .sort((a, b) => a - b)
-    .slice(-SAMPLE_BALLS);
+  const allSeqs = observedAfter().slice(-SAMPLE_BALLS);
 
   const spreads = allSeqs.map((seq) => {
     const times = clients.map((c) => c.arrivals.get(seq));

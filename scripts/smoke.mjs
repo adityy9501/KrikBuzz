@@ -2,6 +2,7 @@
 import WebSocket from 'ws';
 
 const BASE = process.env.SMOKE_BASE ?? 'http://127.0.0.1:3000';
+const WS_BASE = BASE.replace(/^http/, 'ws');
 let failures = 0;
 
 function check(name, condition, detail = '') {
@@ -130,7 +131,7 @@ const asFan = await req('POST', '/api/matches/demo/simulate', {}, token);
 check('simulate as fan -> 403', asFan.status === 403, `got ${asFan.status}`);
 
 // 9. WebSocket: connect with since=0, receive ball events with increasing seq
-const wsUrl = 'ws://127.0.0.1:3000/ws?matchId=demo&since=0';
+const wsUrl = `${WS_BASE}/ws?matchId=demo&since=0`;
 const received = [];
 await new Promise((resolve, reject) => {
   const ws = new WebSocket(wsUrl);
@@ -162,7 +163,7 @@ if (wsSeqs.length >= 2) {
   const since = wsSeqs[0];
   const replayed = [];
   await new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://127.0.0.1:3000/ws?matchId=demo&since=${since}`);
+    const ws = new WebSocket(`${WS_BASE}/ws?matchId=demo&since=${since}`);
     const timer = setTimeout(() => {
       ws.close();
       resolve();

@@ -102,6 +102,7 @@ export interface RecordBallResult {
   inningsEnded: boolean;
   overCompleted: boolean;
   leaderboardSettled: boolean;
+  matchFinished: boolean;
 }
 
 /**
@@ -124,12 +125,23 @@ export async function recordDelivery(
       throw new Error(`Loop ${loop} is not active for match ${input.matchId}`);
     }
 
-    const activeInnings = await getActiveInnings(client, match.id, loop);
+    // One round-trip for the active innings and the runs already scored in the
+    // current over (combined as a correlated aggregate; the transaction stays
+    // short even when the app and database are in different regions).
+    const activeRow = await client.query<InningsRow & { runs_in_over: number }>(
+      `SELECT i.*, COALESCE((
+         SELECT SUM(b.runs_total) FROM balls b
+          WHERE b.match_id = i.match_id AND b.loop = i.loop AND b.innings = i.number
+            AND b.over = floor(i.legal_balls / 6.0)::int
+       ), 0)::int AS runs_in_over
+       FROM innings i
+       WHERE i.match_id = $1 AND i.loop = $2 AND i.is_complete = false
+       ORDER BY i.number ASC LIMIT 1`,
+      [match.id, loop],
+    );
+    const activeInnings = activeRow.rows[0];
     if (!activeInnings) {
       throw new Error(`No active innings for match ${input.matchId} loop ${loop}`);
-    }
-    if (activeInnings.is_complete) {
-      throw new Error('Innings is already complete');
     }
 
     const legalBefore = activeInnings.legal_balls;
@@ -160,19 +172,64 @@ export async function recordDelivery(
       },
       input,
     );
-    const runsInOverBefore = await getRunsInOver(
-      client,
-      match.id,
-      loop,
-      activeInnings.number,
-      over,
-    );
+    const runsInOverBefore = activeInnings.runs_in_over;
     const runsInOverAfter = runsInOverBefore + total;
 
     // Prediction lock: the first delivery of an over closes its window. This
     // is computed under the same match lock that serialises prediction
     // inserts, so a prediction can never land after the over has started.
     const isFirstBallOfOver = deliveryInOver === 1;
+
+    const targetReached =
+      activeInnings.target !== null && nextState.runs >= activeInnings.target;
+    const inningsComplete =
+      targetReached ||
+      isInningsComplete(
+        { runs: nextState.runs, wickets: nextState.wickets, legalBalls: nextState.legalBalls },
+        match.max_wickets,
+        match.overs_per_innings,
+      );
+    const overCompleted =
+      legal && nextState.legalBalls % 6 === 0 && nextState.legalBalls > legalBefore;
+    const matchFinished = inningsComplete && activeInnings.number === 2;
+
+    // Rotate simulator roles under the same lock as the ball write.
+    let nextSimJson: string | null = null;
+    if (hasSim) {
+      const nextSim: SimulatorState = { ...sim };
+      if (input.isWicket) {
+        const incoming = order[sim.nextBatterIndex ?? 2];
+        if (incoming) {
+          nextSim.striker = incoming;
+          nextSim.nextBatterIndex = (sim.nextBatterIndex ?? 2) + 1;
+        }
+      } else if (total % 2 === 1) {
+        nextSim.striker = nonStriker;
+        nextSim.nonStriker = striker;
+      }
+      if (overCompleted) {
+        const endSwap = nextSim.striker;
+        nextSim.striker = nextSim.nonStriker ?? endSwap;
+        nextSim.nonStriker = endSwap;
+        const nextBowlerIndex = ((sim.bowlerIndex ?? 0) + 1) % Math.max(bowlingOrder.length, 1);
+        nextSim.bowlerIndex = nextBowlerIndex;
+        nextSim.bowler = bowlingOrder[nextBowlerIndex] ?? bowler;
+      }
+      if (inningsComplete && activeInnings.number === 1) {
+        const nextOrders = sim.orders ?? {};
+        const nextBatting = activeInnings.bowling_team;
+        const nextBowling = activeInnings.batting_team;
+        const nextOrder = nextOrders[nextBatting] ?? [];
+        const nextBowlers = nextOrders[nextBowling] ?? [];
+        nextSim.phase = 'innings2';
+        nextSim.striker = nextOrder[0] ?? 'Batter';
+        nextSim.nonStriker = nextOrder[1] ?? 'Batter 2';
+        nextSim.nextBatterIndex = 2;
+        nextSim.bowlerIndex = 0;
+        nextSim.bowler = nextBowlers[0] ?? 'Bowler';
+      }
+      nextSimJson = JSON.stringify(nextSim);
+    }
 
     const seq = match.next_seq + 1;
     const ballResult = await client.query<BallRow>(
@@ -210,76 +267,33 @@ export async function recordDelivery(
     const ball = ballResult.rows[0];
     if (!ball) throw new Error('Failed to insert ball');
 
+    // Match + innings updates share one round-trip (two data-modifying CTEs).
     await client.query(
-      `UPDATE matches SET next_seq = $2, updated_at = now() WHERE id = $1`,
-      [match.id, seq],
-    );
-    const targetReached =
-      activeInnings.target !== null && nextState.runs >= activeInnings.target;
-    const inningsComplete =
-      targetReached ||
-      isInningsComplete(
-        { runs: nextState.runs, wickets: nextState.wickets, legalBalls: nextState.legalBalls },
-        match.max_wickets,
-        match.overs_per_innings,
-      );
-    const overCompleted =
-      legal && nextState.legalBalls % 6 === 0 && nextState.legalBalls > legalBefore;
-
-    await client.query(
-      `UPDATE innings
-          SET runs = $2, wickets = $3, legal_balls = $4,
-              current_over = $5, deliveries_in_over = $6
-        WHERE id = $1`,
+      `WITH m AS (
+         UPDATE matches
+            SET next_seq = $2,
+                sim_state = CASE WHEN $3::jsonb IS NULL THEN sim_state ELSE $3::jsonb END,
+                updated_at = now()
+          WHERE id = $1
+       ), i AS (
+         UPDATE innings
+            SET runs = $4, wickets = $5, legal_balls = $6,
+                current_over = $7, deliveries_in_over = $8
+          WHERE id = $9
+       )
+       SELECT 1`,
       [
-        activeInnings.id,
+        match.id,
+        seq,
+        nextSimJson,
         nextState.runs,
         nextState.wickets,
         nextState.legalBalls,
         Math.floor(nextState.legalBalls / 6),
         nextState.legalBalls % 6,
+        activeInnings.id,
       ],
     );
-
-    // Rotate simulator roles under the same lock as the ball write.
-    if (hasSim) {
-      const nextSim: SimulatorState = { ...sim };
-      if (input.isWicket) {
-        const incoming = order[sim.nextBatterIndex ?? 2];
-        if (incoming) {
-          nextSim.striker = incoming;
-          nextSim.nextBatterIndex = (sim.nextBatterIndex ?? 2) + 1;
-        }
-      } else if (total % 2 === 1) {
-        nextSim.striker = nonStriker;
-        nextSim.nonStriker = striker;
-      }
-      if (overCompleted) {
-        const endSwap = nextSim.striker;
-        nextSim.striker = nextSim.nonStriker ?? endSwap;
-        nextSim.nonStriker = endSwap;
-        const nextBowlerIndex = ((sim.bowlerIndex ?? 0) + 1) % Math.max(bowlingOrder.length, 1);
-        nextSim.bowlerIndex = nextBowlerIndex;
-        nextSim.bowler = bowlingOrder[nextBowlerIndex] ?? bowler;
-      }
-      if (inningsComplete && activeInnings.number === 1) {
-        const nextOrders = sim.orders ?? {};
-        const nextBatting = activeInnings.bowling_team;
-        const nextBowling = activeInnings.batting_team;
-        const nextOrder = nextOrders[nextBatting] ?? [];
-        const nextBowlers = nextOrders[nextBowling] ?? [];
-        nextSim.phase = 'innings2';
-        nextSim.striker = nextOrder[0] ?? 'Batter';
-        nextSim.nonStriker = nextOrder[1] ?? 'Batter 2';
-        nextSim.nextBatterIndex = 2;
-        nextSim.bowlerIndex = 0;
-        nextSim.bowler = nextBowlers[0] ?? 'Bowler';
-      }
-      await client.query('UPDATE matches SET sim_state = $2 WHERE id = $1', [
-        match.id,
-        JSON.stringify(nextSim),
-      ]);
-    }
 
     // Settle predictions for the over that just finished (or the partial over
     // at innings end). UPDATE ... WHERE points IS NULL keeps this idempotent.
@@ -339,29 +353,39 @@ export async function recordDelivery(
       );
     }
 
-    // Outbox: the relay publishes this after commit; the WS hub fans it out.
-    await client.query(`INSERT INTO outbox (channel, event) VALUES ($1, $2)`, [
-      `match:${match.id}`,
-      JSON.stringify(
-        ballEvent(match, ball, isFirstBallOfOver, inningsComplete, overCompleted),
-      ),
-    ]);
+    // Outbox (relay publishes after commit; WS hub fans out) and the queued AI
+    // commentary job share one round-trip.
+    const outboxEvents = [
+      ballEvent(match, ball, isFirstBallOfOver, inningsComplete, overCompleted),
+    ];
     if (leaderboardSettled) {
-      await client.query(`INSERT INTO outbox (channel, event) VALUES ($1, $2)`, [
-        `match:${match.id}`,
-        JSON.stringify({ type: 'leaderboard', matchId: match.id, loop }),
-      ]);
+      outboxEvents.push({ type: 'leaderboard', matchId: match.id, loop });
     }
-
-    // AI commentary is queued, never awaited — the live feed does not block.
     await client.query(
-      `INSERT INTO jobs (kind, dedupe_key, payload)
-       VALUES ('commentary', $1, $2)
-       ON CONFLICT (dedupe_key) DO NOTHING`,
-      [`commentary:${match.id}:${seq}`, JSON.stringify({ matchId: match.id, seq })],
+      `WITH o AS (
+         INSERT INTO outbox (channel, event)
+         SELECT $1, e FROM jsonb_array_elements($2::jsonb) AS e
+       ), j AS (
+         INSERT INTO jobs (kind, dedupe_key, payload)
+         VALUES ('commentary', $3, $4)
+         ON CONFLICT (dedupe_key) DO NOTHING
+       )
+       SELECT 1`,
+      [
+        `match:${match.id}`,
+        JSON.stringify(outboxEvents),
+        `commentary:${match.id}:${seq}`,
+        JSON.stringify({ matchId: match.id, seq }),
+      ],
     );
 
-    return { ball, inningsEnded: inningsComplete, overCompleted, leaderboardSettled };
+    return {
+      ball,
+      inningsEnded: inningsComplete,
+      overCompleted,
+      leaderboardSettled,
+      matchFinished,
+    };
   });
 }
 
@@ -433,21 +457,6 @@ export async function getActiveInnings(
     [matchId, loop],
   );
   return result.rows[0] ?? null;
-}
-
-async function getRunsInOver(
-  client: Queryable,
-  matchId: string,
-  loop: number,
-  innings: number,
-  over: number,
-): Promise<number> {
-  const result = await client.query<{ total: number | null }>(
-    `SELECT COALESCE(SUM(runs_total), 0)::int AS total
-       FROM balls WHERE match_id = $1 AND loop = $2 AND innings = $3 AND over = $4`,
-    [matchId, loop, innings, over],
-  );
-  return result.rows[0]?.total ?? 0;
 }
 
 export async function isOverStarted(
