@@ -5,6 +5,7 @@ coverage/
 .local/
 .env
 .env.local
+.railway-env.txt
 *.log
 playwright-report/
 test-results/

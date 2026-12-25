@@ -81,6 +81,14 @@ export class JobWorker {
     let processed = 0;
     try {
       await client.query('BEGIN');
+      // A worker that dies mid-processing leaves rows stuck in 'processing'
+      // forever (the claim below only reads 'queued'). Anything locked for
+      // >5 min is dead — its ball is re-covered by the next batch anyway,
+      // so put the row back in line instead of leaking it.
+      await client.query(
+        `UPDATE jobs SET status = 'queued', locked_at = NULL, available_at = now()
+          WHERE status = 'processing' AND locked_at < now() - interval '5 minutes'`,
+      );
       const jobs = (
         await client.query<JobRow>(
           `SELECT id, kind, payload, attempts, max_attempts FROM jobs
@@ -218,6 +226,10 @@ export class JobWorker {
           [matchId, ball.seq, templateCommentary(ball.facts)],
         );
       }
+      // One batch covers up to 8 balls, so the other balls' own jobs (one
+      // was enqueued per ball) are now redundant — close them here or the
+      // queue would grow at 1 job/ball while batches drain 8 balls/call.
+      await this.markCoveredDone(client, matchId, balls.map((ball) => ball.seq));
     };
 
     // Provider asked us to pause (daily quota / long rate-limit window):
@@ -271,6 +283,7 @@ export class JobWorker {
       throw error; // retry with backoff (e.g. transient timeout)
     }
 
+    const covered: number[] = [];
     for (const ball of balls) {
       const line = lines.get(ball.seq);
       if (!line) continue;
@@ -279,14 +292,33 @@ export class JobWorker {
           WHERE match_id = $1 AND seq = $2 AND commentary IS NULL`,
         [matchId, ball.seq, line.text, line.source],
       );
+      covered.push(ball.seq);
       await this.redis.publish(
         channelFor(this.prefix, `match:${matchId}`),
         JSON.stringify({ type: 'commentary', matchId, seq: ball.seq, text: line.text, source: line.source }),
       );
     }
+    await this.markCoveredDone(client, matchId, covered);
     // NOTE: the triggering ball is not special-cased here. If it was outside
     // this batch's window, a later batch picks it up (pending is ordered by
     // seq ASC and these balls are the oldest still missing commentary).
+  }
+
+  /**
+   * Close queued jobs whose ball just received commentary from this batch.
+   * Jobs are enqueued 1:1 with balls for atomicity, but processed in batches
+   * of up to 8 — without this the queue would grow at the ball arrival rate
+   * while only ~1/8th of the jobs ever did the work.
+   */
+  private async markCoveredDone(client: pg.PoolClient, matchId: string, seqs: number[]): Promise<void> {
+    if (seqs.length === 0) return;
+    await client.query(
+      `UPDATE jobs SET status = 'done', finished_at = now()
+        WHERE kind = 'commentary' AND status = 'queued'
+          AND payload->>'matchId' = $1
+          AND (payload->>'seq')::bigint = ANY($2::bigint[])`,
+      [matchId, seqs],
+    );
   }
 
   private async processSummary(

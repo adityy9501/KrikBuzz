@@ -170,6 +170,43 @@ node scripts/loadtest.mjs 50   # fan-out p50/p95/max, fails if p95 > 1s
 - No `dangerouslySetInnerHTML` anywhere; every WS frame is schema-validated
   before use; chat/ask inputs length-limited client- and server-side.
 
+## Test logins
+
+- **Admin** — `admin@krikbuzz.live` / `ChangeMe!Admin123` (seeded from
+  `ADMIN_*` env by `npm run seed:admin`). Role `admin`, required for
+  `POST /api/matches/:id/simulate`.
+- **Fan** — sign up in the UI with any email/password (role `fan`). The admin
+  account can also be used as a fan everywhere else.
+
+## Feature status
+
+| Requirement | Status |
+|---|---|
+| M1 auth + roles (server-enforced) | live |
+| M2 sequenced balls, correct scorecard | live |
+| M3 <1s fan-out + reconnect replay (`since=`) | live (50-client test green) |
+| M4 prediction locking/scoring/leaderboard | live (409 on duplicates) |
+| M5 chat, 5/10s rate limit, AI moderation 422 | live |
+| M6(a) grounded commentary per ball, non-blocking | live (batched LLM + template fallback) |
+| M6(b) grounded Ask + refusals | live (intent → server query → evidence-checked phrasing) |
+| M7 responsive PWA, loading/empty/error states | live |
+| G1 two hubs via Redis pub/sub | proven (`scripts/g1-two-instances.mjs`) |
+| G2 AI innings summary + 3 highlights | live |
+| Bonus: wicket push, offline PWA, voice Ask | live |
+
+## AI usage log
+
+| Date | Provider / model | Used for | Notes |
+|---|---|---|---|
+| 2026-12-23 | Groq `llama-3.1-8b-instant` | commentary, Ask, moderation | first live wiring; model since deprecated |
+| 2026-12-23 | Groq `qwen/qwen3.8-27b` | commentary, Ask, moderation | 10 req/min — too low for 24 balls/min |
+| 2026-12-23 | Groq `openai/gpt-oss-20b` | commentary, Ask, moderation | batching added (1 call ≤ 8 balls, ≥8s apart); daily quota enforced |
+| 2026-12-25 | Euron EURI `deepseek-ai/DeepSeek-V4-Flash-0731` | commentary, Ask, moderation | **current**; OpenAI-compatible, JSON mode, ~2–4s/call |
+
+Every provider failure path is tested: 429/500 → retry-after honoured → pause
+→ deterministic template/rules fallback → auto-resume. The app runs fully
+without an LLM key.
+
 ## Environment
 
 See [.env.example](.env.example). Required: `DATABASE_URL`, `REDIS_URL`.

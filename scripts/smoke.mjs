@@ -104,15 +104,19 @@ check('POST chat accepted (or moderation 503 if no LLM)', chat.status === 201 ||
 if (chat.status === 201) {
   const abusive = await req('POST', '/api/matches/demo/chat', { text: 'you are a f***ing idiot' }, token);
   check('abusive chat -> 422', abusive.status === 422, `got ${abusive.status}`);
-  let limited = false;
-  for (let i = 0; i < 8; i += 1) {
-    const r = await req('POST', '/api/matches/demo/chat', { text: `spam message ${i}` }, token);
-    if (r.status === 429) {
-      limited = true;
-      break;
-    }
-  }
-  check('rate limit 5/10s -> 429', limited);
+  // Burst concurrently: the limit counts arrivals (5 per 10s), and moderation
+  // is synchronous — sending sequentially would space arrivals by the LLM
+  // latency (~4s) and never trip a 10-second window.
+  const burst = await Promise.all(
+    Array.from({ length: 6 }, (_, i) =>
+      req('POST', '/api/matches/demo/chat', { text: `spam message ${i}` }, token),
+    ),
+  );
+  check(
+    'rate limit 5/10s -> 429',
+    burst.some((r) => r.status === 429),
+    `got ${burst.map((r) => r.status).join(',')}`,
+  );
 }
 
 // 7. Ask
