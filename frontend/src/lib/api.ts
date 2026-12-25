@@ -1,0 +1,118 @@
+import type {
+  BallEvent,
+  ChatMessage,
+  LeaderboardRow,
+  Match,
+  PredictionWindow,
+  User,
+} from './types';
+
+const TOKEN_KEY = 'krikbuzz.token';
+
+export function getToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setToken(token: string | null): void {
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
+}
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const token = getToken();
+  const res = await fetch(path, {
+    ...options,
+    headers: {
+      'content-type': 'application/json',
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...options.headers,
+    },
+  });
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    // empty body
+  }
+  if (!res.ok) {
+    const err = body as { error?: string; message?: string } | null;
+    throw new ApiError(res.status, err?.error ?? 'error', err?.message ?? `Request failed (${res.status})`);
+  }
+  return body as T;
+}
+
+export const api = {
+  health: () => request<{ status: string }>('/api/health'),
+
+  signup: (email: string, password: string, name: string) =>
+    request<{ token: string; user: User }>('/api/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, name }),
+    }),
+
+  login: (email: string, password: string) =>
+    request<{ token: string; user: User }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+
+  matches: () => request<{ matches: Match[] }>('/api/matches'),
+
+  match: (id: string) => request<{ match: Match }>(`/api/matches/${id}`),
+
+  balls: (id: string, since: number) =>
+    request<{ balls: BallEvent[] }>(`/api/matches/${id}/balls?since=${since}`),
+
+  predict: (id: string, body: { innings: number; over: number; bucket: '0-5' | '6-10' | '11+' }) =>
+    request<{ points: null; bucket: string; innings: number; over: number }>(
+      `/api/matches/${id}/predictions`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  myPredictions: (id: string) =>
+    request<{ predictions: Array<{ innings: number; over: number; bucket: string; points: number | null; is_exact: boolean | null }> }>(
+      `/api/matches/${id}/predictions`,
+    ),
+
+  leaderboard: (id: string) => request<{ leaderboard: LeaderboardRow[] }>(`/api/matches/${id}/leaderboard`),
+
+  chat: (id: string) => request<{ messages: ChatMessage[] }>(`/api/matches/${id}/chat`),
+
+  sendChat: (id: string, text: string) =>
+    request<{ message: ChatMessage }>(`/api/matches/${id}/chat`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
+
+  ask: (id: string, question: string) =>
+    request<{ answer: string }>(`/api/matches/${id}/ask`, {
+      method: 'POST',
+      body: JSON.stringify({ question }),
+    }),
+
+  summaries: (id: string) =>
+    request<{
+      summaries: Array<{ loop: number; innings: number; summary: string; highlights: string[]; source: string }>;
+    }>(`/api/matches/${id}/summaries`),
+};
+
+export function oversFromLegalBalls(legalBalls: number): string {
+  return `${Math.floor(legalBalls / 6)}.${legalBalls % 6}`;
+}
+
+export function runRate(runs: number, legalBalls: number): number {
+  if (legalBalls === 0) return 0;
+  return Number(((runs * 6) / legalBalls).toFixed(2));
+}
+
+export type { PredictionWindow };

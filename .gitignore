@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+.npm-cache/
+.local/
+.env
+.env.local
+*.log
+playwright-report/
+test-results/
+frontend/public/sw.js
+frontend/public/workbox-*.js

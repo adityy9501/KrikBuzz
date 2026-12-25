@@ -1,0 +1,35 @@
+{
+  "name": "krikbuzz-live",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Krikbuzz Live - a production-grade realtime cricket match centre with grounded AI.",
+  "workspaces": [
+    "backend",
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n api,worker,web -c cyan,magenta,green \"npm:dev:api\" \"npm:dev:worker\" \"npm:dev:web\"",
+    "dev:api": "npm run dev -w @krikbuzz/api",
+    "dev:worker": "npm run dev:worker -w @krikbuzz/api",
+    "dev:web": "npm run dev -w @krikbuzz/web",
+    "build": "npm run build -w @krikbuzz/web && npm run build -w @krikbuzz/api",
+    "start": "npm run start -w @krikbuzz/api",
+    "start:worker": "npm run start:worker -w @krikbuzz/api",
+    "migrate": "npm run migrate -w @krikbuzz/api",
+    "seed:admin": "npm run seed:admin -w @krikbuzz/api",
+    "test": "npm run test -w @krikbuzz/api && npm run test -w @krikbuzz/web",
+    "test:api": "npm run test -w @krikbuzz/api",
+    "test:web": "npm run test -w @krikbuzz/web",
+    "typecheck": "npm run typecheck -w @krikbuzz/api && npm run typecheck -w @krikbuzz/web",
+    "loadtest": "node scripts/loadtest.mjs"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,0 +1,178 @@
+import type pg from 'pg';
+import type Redis from 'ioredis';
+import { recordDelivery, type MatchRow } from './delivery.js';
+
+const LOCK_TTL_MS = 5_000;
+
+interface Outcome {
+  runsBatter: number;
+  runsExtras: number;
+  extraType: 'wide' | 'noball' | 'bye' | 'legbye' | null;
+  isWicket: boolean;
+  wicketType: string | null;
+}
+
+/** Weighted ball-by-ball outcome model. */
+export function randomOutcome(rng: () => number = Math.random): Outcome {
+  const roll = rng();
+  if (roll < 0.06) {
+    const types = ['Bowled', 'Caught', 'LBW', 'Run out', 'Stumped'];
+    return {
+      runsBatter: 0,
+      runsExtras: 0,
+      extraType: null,
+      isWicket: true,
+      wicketType: types[Math.floor(rng() * types.length)] ?? 'Bowled',
+    };
+  }
+  if (roll < 0.10) return { runsBatter: 0, runsExtras: 1, extraType: 'wide', isWicket: false, wicketType: null };
+  if (roll < 0.115) return { runsBatter: 0, runsExtras: 1, extraType: 'noball', isWicket: false, wicketType: null };
+  if (roll < 0.135) return { runsBatter: 0, runsExtras: 1, extraType: 'bye', isWicket: false, wicketType: null };
+  if (roll < 0.15) return { runsBatter: 0, runsExtras: 1, extraType: 'legbye', isWicket: false, wicketType: null };
+  if (roll < 0.50) return { runsBatter: 0, runsExtras: 0, extraType: null, isWicket: false, wicketType: null };
+  if (roll < 0.75) return { runsBatter: 1, runsExtras: 0, extraType: null, isWicket: false, wicketType: null };
+  if (roll < 0.83) return { runsBatter: 2, runsExtras: 0, extraType: null, isWicket: false, wicketType: null };
+  if (roll < 0.86) return { runsBatter: 3, runsExtras: 0, extraType: null, isWicket: false, wicketType: null };
+  if (roll < 0.97) return { runsBatter: 4, runsExtras: 0, extraType: null, isWicket: false, wicketType: null };
+  return { runsBatter: 6, runsExtras: 0, extraType: null, isWicket: false, wicketType: null };
+}
+
+/**
+ * Leader-elected demo simulator. Every tick takes a short Redis lock so only
+ * one instance writes balls, even with multiple API/worker processes. A dead
+ * leader's lock expires and another instance takes over from the persisted
+ * match state — nothing lives only in memory.
+ */
+export class DemoSimulator {
+  private running = false;
+  private readonly lockOwner = `${process.pid}:${Math.random().toString(36).slice(2)}`;
+
+  constructor(
+    private readonly pool: pg.Pool,
+    private readonly redis: Redis,
+    private readonly prefix: string,
+    private readonly intervalMs: number,
+  ) {}
+
+  private get lockKey(): string {
+    return `${this.prefix}:lock:simulator`;
+  }
+
+  async tick(): Promise<boolean> {
+    const acquired = await this.redis.set(
+      this.lockKey,
+      this.lockOwner,
+      'PX',
+      LOCK_TTL_MS,
+      'NX',
+    );
+    if (acquired !== 'OK') return false;
+    try {
+      const match = (
+        await this.pool.query<MatchRow>(
+          `SELECT * FROM matches WHERE sim_enabled = true AND status = 'live' LIMIT 1`,
+        )
+      ).rows[0];
+      if (!match) return false;
+
+      const outcome = randomOutcome();
+      await recordDelivery(this.pool, { matchId: match.id, ...outcome });
+
+      // When the match finishes, start the next looping round.
+      const after = (
+        await this.pool.query<{ status: string }>('SELECT status FROM matches WHERE id = $1', [
+          match.id,
+        ])
+      ).rows[0];
+      if (after?.status === 'finished') {
+        await this.startNextLoop(match.id);
+      }
+      return true;
+    } finally {
+      // Release only our own lock.
+      await this.redis
+        .eval(
+          `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`,
+          1,
+          this.lockKey,
+          this.lockOwner,
+        )
+        .catch(() => {});
+    }
+  }
+
+  /** Reset the match for a fresh loop; seq keeps increasing across loops. */
+  private async startNextLoop(matchId: string): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const match = (
+        await client.query<MatchRow>('SELECT * FROM matches WHERE id = $1 FOR UPDATE', [matchId])
+      ).rows[0];
+      if (!match || match.status !== 'finished') {
+        await client.query('ROLLBACK');
+        return;
+      }
+      const loop = match.current_loop + 1;
+      const sim = match.sim_state ?? {};
+      const teams = [match.team_a, match.team_b];
+      const orderA = sim.orders?.[match.team_a] ?? [];
+      const orderB = sim.orders?.[match.team_b] ?? [];
+      await client.query(
+        `UPDATE matches SET status = 'live', current_loop = $2, sim_state = $3, updated_at = now()
+          WHERE id = $1`,
+        [
+          matchId,
+          loop,
+          JSON.stringify({
+            ...sim,
+            phase: 'innings1',
+            striker: orderA[0] ?? 'Batter',
+            nonStriker: orderA[1] ?? 'Batter 2',
+            nextBatterIndex: 2,
+            bowlerIndex: 0,
+            bowler: orderB[0] ?? 'Bowler',
+          }),
+        ],
+      );
+      await client.query(
+        `INSERT INTO innings (match_id, loop, number, batting_team, bowling_team)
+         VALUES ($1, $2, 1, $3, $4)`,
+        [matchId, loop, teams[0]!, teams[1]!],
+      );
+      await client.query(
+        `INSERT INTO outbox (channel, event) VALUES ($1, $2)`,
+        [
+          `match:${matchId}`,
+          JSON.stringify({ type: 'new_loop', matchId, loop }),
+        ],
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error(JSON.stringify({ level: 'error', msg: 'startNextLoop failed', error: String(error) }));
+    } finally {
+      client.release();
+    }
+  }
+
+  async start(signal: AbortSignal): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    while (!signal.aborted) {
+      try {
+        await this.tick();
+      } catch (error) {
+        console.error(JSON.stringify({ level: 'error', msg: 'simulator tick failed', error: String(error) }));
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, this.intervalMs);
+        signal.addEventListener('abort', () => {
+          clearTimeout(timer);
+          resolve();
+        }, { once: true });
+      });
+    }
+    this.running = false;
+  }
+}
