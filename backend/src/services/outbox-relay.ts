@@ -13,6 +13,24 @@ const RELAY_LOCK_ID = 771203451;
  * after Redis accepts the PUBLISH, so a crash can duplicate an event but can
  * never lose one — clients deduplicate by `seq`.
  */
+/**
+ * Publish events to a match channel immediately after their transaction
+ * commits, bypassing the relay poll for live latency. The relay publishes the
+ * same outbox rows again shortly after; the hub drops duplicate ball seqs, so
+ * the fast path can never change client-visible ordering or content.
+ */
+export async function publishMatchEvents(
+  redis: Redis,
+  prefix: string,
+  matchId: string,
+  events: unknown[],
+): Promise<void> {
+  const channel = channelFor(prefix, `match:${matchId}`);
+  for (const event of events) {
+    await redis.publish(channel, JSON.stringify(event));
+  }
+}
+
 export async function runOutboxRelay(
   pool: pg.Pool,
   redis: Redis,

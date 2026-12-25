@@ -103,6 +103,8 @@ export interface RecordBallResult {
   overCompleted: boolean;
   leaderboardSettled: boolean;
   matchFinished: boolean;
+  /** Outbox events written in this transaction, for immediate live publish. */
+  outboxEvents: Record<string, unknown>[];
 }
 
 /**
@@ -119,27 +121,35 @@ export async function recordDelivery(
   input: RecordBallInput,
 ): Promise<RecordBallResult> {
   return withTransaction(pool, async (client) => {
-    const match = await lockMatch(client, input.matchId);
-    const loop = input.loop ?? match.current_loop;
-    if (loop !== match.current_loop) {
-      throw new Error(`Loop ${loop} is not active for match ${input.matchId}`);
-    }
-
-    // One round-trip for the active innings and the runs already scored in the
-    // current over (combined as a correlated aggregate; the transaction stays
-    // short even when the app and database are in different regions).
-    const activeRow = await client.query<InningsRow & { runs_in_over: number }>(
-      `SELECT i.*, COALESCE((
-         SELECT SUM(b.runs_total) FROM balls b
-          WHERE b.match_id = i.match_id AND b.loop = i.loop AND b.innings = i.number
-            AND b.over = floor(i.legal_balls / 6.0)::int
-       ), 0)::int AS runs_in_over
-       FROM innings i
-       WHERE i.match_id = $1 AND i.loop = $2 AND i.is_complete = false
-       ORDER BY i.number ASC LIMIT 1`,
-      [match.id, loop],
+    // One round-trip: lock the match row, fetch the active innings and the runs
+    // already scored in the current over. Keeping the transaction short matters
+    // because the app and database live in different cloud regions.
+    const matched = await client.query<
+      MatchRow & { active_innings: (InningsRow & { runs_in_over: number }) | null }
+    >(
+      `SELECT m.*, (
+         SELECT to_jsonb(i) || jsonb_build_object('runs_in_over', COALESCE((
+           SELECT SUM(b.runs_total) FROM balls b
+            WHERE b.match_id = i.match_id AND b.loop = i.loop AND b.innings = i.number
+              AND b.over = floor(i.legal_balls / 6.0)::int
+         ), 0)::int)
+         FROM innings i
+         WHERE i.match_id = m.id AND i.loop = COALESCE($2::int, m.current_loop)
+           AND i.is_complete = false
+         ORDER BY i.number ASC LIMIT 1
+       ) AS active_innings
+       FROM matches m
+       WHERE m.id = $1
+       FOR UPDATE OF m`,
+      [input.matchId, input.loop ?? null],
     );
-    const activeInnings = activeRow.rows[0];
+    const match = matched.rows[0];
+    if (!match) throw Object.assign(new Error(`Match ${input.matchId} not found`), { statusCode: 404 });
+    const loop = input.loop ?? match.current_loop;
+    if (input.loop !== undefined && input.loop !== match.current_loop) {
+      throw new Error(`Loop ${input.loop} is not active for match ${input.matchId}`);
+    }
+    const activeInnings = match.active_innings;
     if (!activeInnings) {
       throw new Error(`No active innings for match ${input.matchId} loop ${loop}`);
     }
@@ -355,7 +365,7 @@ export async function recordDelivery(
 
     // Outbox (relay publishes after commit; WS hub fans out) and the queued AI
     // commentary job share one round-trip.
-    const outboxEvents = [
+    const outboxEvents: Record<string, unknown>[] = [
       ballEvent(match, ball, isFirstBallOfOver, inningsComplete, overCompleted),
     ];
     if (leaderboardSettled) {
@@ -385,6 +395,7 @@ export async function recordDelivery(
       overCompleted,
       leaderboardSettled,
       matchFinished,
+      outboxEvents,
     };
   });
 }

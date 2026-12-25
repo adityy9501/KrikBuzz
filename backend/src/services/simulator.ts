@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import type Redis from 'ioredis';
 import { recordDelivery, type MatchRow } from './delivery.js';
+import { publishMatchEvents } from './outbox-relay.js';
 
 const LOCK_TTL_MS = 5_000;
 /**
@@ -84,6 +85,16 @@ export class DemoSimulator {
 
       const outcome = randomOutcome();
       const result = await recordDelivery(this.pool, { matchId: match.id, ...outcome });
+
+      // Fast path: publish now that the transaction committed instead of waiting
+      // for the relay poll; the relay's later duplicate is dropped by seq.
+      await publishMatchEvents(this.redis, this.prefix, match.id, result.outboxEvents).catch(
+        (error) => {
+          console.error(
+            JSON.stringify({ level: 'error', msg: 'direct publish failed', error: String(error) }),
+          );
+        },
+      );
 
       // When the match finishes, start the next looping round.
       if (result.matchFinished) {
@@ -234,12 +245,18 @@ export class DemoSimulator {
     // round-trip does not push the next ball past the 3-second PRD bound.
     while (!signal.aborted) {
       const startedAt = Date.now();
+      let failed = false;
       try {
         await this.tick();
       } catch (error) {
+        failed = true;
         console.error(JSON.stringify({ level: 'error', msg: 'simulator tick failed', error: String(error) }));
       }
-      const waitMs = Math.max(0, this.intervalMs - (Date.now() - startedAt));
+      // A failed tick retries almost immediately so a transient DB error does
+      // not leave a >3s hole with no ball.
+      const waitMs = failed
+        ? 300
+        : Math.max(0, this.intervalMs - (Date.now() - startedAt));
       if (waitMs > 0) await sleep(waitMs, signal);
     }
     this.running = false;
