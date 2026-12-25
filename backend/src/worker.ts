@@ -5,6 +5,7 @@ import { createLlmClient } from './ai/llm.js';
 import { runOutboxRelay } from './services/outbox-relay.js';
 import { JobWorker } from './services/jobs.js';
 import { DemoSimulator } from './services/simulator.js';
+import { PushService } from './services/push.js';
 
 /**
  * Worker process: outbox relay, AI jobs, demo simulator.
@@ -37,6 +38,7 @@ async function main() {
 
   const jobs = new JobWorker(pool, redis, config.redisKeyPrefix, llm, config.jobPollMs);
   const simulator = new DemoSimulator(pool, redis, config.redisKeyPrefix, config.demoIntervalMs);
+  const push = new PushService(pool, config);
 
   console.log(
     JSON.stringify({
@@ -52,6 +54,7 @@ async function main() {
     runOutboxRelay(pool, redis, config.redisKeyPrefix, config.outboxPollMs, controller.signal),
     jobs.start(controller.signal),
     simulator.start(controller.signal),
+    push.start(controller.signal),
   ]);
 }
 

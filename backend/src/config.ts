@@ -53,6 +53,9 @@ const envSchema = z.object({
   ADMIN_EMAIL: z.string().optional(),
   ADMIN_PASSWORD: z.string().optional(),
   ADMIN_NAME: z.string().default('Krikbuzz Admin'),
+  VAPID_PUBLIC_KEY: z.string().optional().default(''),
+  VAPID_PRIVATE_KEY: z.string().optional().default(''),
+  VAPID_SUBJECT: z.string().optional().default('mailto:admin@krikbuzz.live'),
 });
 
 export interface AppConfig {
@@ -82,6 +85,7 @@ export interface AppConfig {
     enabled: boolean;
   };
   admin: { email?: string; password?: string; name: string };
+  vapid: { publicKey: string; privateKey: string; subject: string; enabled: boolean };
 }
 
 /**
@@ -163,6 +167,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       email: parsed.ADMIN_EMAIL,
       password: parsed.ADMIN_PASSWORD,
       name: parsed.ADMIN_NAME,
+    },
+    vapid: {
+      publicKey: parsed.VAPID_PUBLIC_KEY,
+      privateKey: parsed.VAPID_PRIVATE_KEY,
+      subject: parsed.VAPID_SUBJECT,
+      enabled: Boolean(parsed.VAPID_PUBLIC_KEY && parsed.VAPID_PRIVATE_KEY),
     },
   };
 }

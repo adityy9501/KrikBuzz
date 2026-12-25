@@ -104,6 +104,20 @@ export const api = {
     request<{
       summaries: Array<{ loop: number; innings: number; summary: string; highlights: string[]; source: string }>;
     }>(`/api/matches/${id}/summaries`),
+
+  pushPublicKey: () => request<{ publicKey: string | null }>('/api/push/public-key'),
+
+  pushSubscribe: (subscription: PushSubscriptionJSON) =>
+    request<{ ok: boolean }>('/api/push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify(subscription),
+    }),
+
+  pushUnsubscribe: (endpoint: string) =>
+    request<{ ok: boolean }>('/api/push/unsubscribe', {
+      method: 'POST',
+      body: JSON.stringify({ endpoint }),
+    }),
 };
 
 export function oversFromLegalBalls(legalBalls: number): string {

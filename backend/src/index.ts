@@ -6,6 +6,7 @@ import { buildApp } from './app.js';
 import { runOutboxRelay } from './services/outbox-relay.js';
 import { JobWorker } from './services/jobs.js';
 import { DemoSimulator } from './services/simulator.js';
+import { PushService } from './services/push.js';
 
 async function main() {
   const config = loadConfig();
@@ -13,8 +14,9 @@ async function main() {
   const redis = createRedis(config);
   const subscriber = createSubscriber(config);
   const llm = createLlmClient(config);
+  const push = new PushService(pool, config);
 
-  const app = await buildApp({ config, pool, redis, subscriber, llm });
+  const app = await buildApp({ config, pool, redis, subscriber, llm, push });
   const controller = new AbortController();
 
   // Embedded workers (default): the API process also relays outbox events,
@@ -30,6 +32,7 @@ async function main() {
           new DemoSimulator(pool, redis, config.redisKeyPrefix, config.demoIntervalMs).start(
             controller.signal,
           ),
+          push.start(controller.signal),
         ])
       : null;
   if (background) {

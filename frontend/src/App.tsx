@@ -13,6 +13,7 @@ import { AskPanel } from './components/AskPanel';
 import { ConnectionBanner } from './components/ConnectionBanner';
 import { SummariesPanel } from './components/SummariesPanel';
 import { TabBar, type TabId } from './components/TabBar';
+import { PushToggle } from './components/PushToggle';
 
 const MATCH_ID = 'demo';
 
@@ -105,13 +106,16 @@ function MatchCentre({
             {user.role === 'admin' && <span className="ml-1.5 rounded bg-flame-500/25 px-1.5 py-0.5 text-flame-400">admin</span>}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onLogout}
-          className="tab-focus rounded-lg border border-white/15 px-3 py-1.5 text-xs font-semibold text-white/70 hover:border-white/40"
-        >
-          Log out
-        </button>
+        <div className="flex items-center gap-2">
+          <PushToggle />
+          <button
+            type="button"
+            onClick={onLogout}
+            className="tab-focus rounded-lg border border-white/15 px-3 py-1.5 text-xs font-semibold text-white/70 hover:border-white/40"
+          >
+            Log out
+          </button>
+        </div>
       </header>
 
       <main className="flex-1 px-4 pt-2 pb-24">{tabs[tab]}</main>

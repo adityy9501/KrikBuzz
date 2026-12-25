@@ -288,6 +288,64 @@ describe('contract: chat, moderation, rate limit (M5)', () => {
   });
 });
 
+describe('contract: Web Push subscriptions (bonus)', () => {
+  let token = '';
+  const endpoint = `https://push.example.com/${Date.now()}`;
+
+  beforeAll(async () => {
+    const res = await req('POST', '/api/auth/signup', {
+      email: `push-${Date.now()}@test.dev`,
+      password: 'Password123!',
+      name: 'Push Fan',
+    });
+    token = res.json?.token as string;
+  });
+
+  it('exposes the VAPID public key', async () => {
+    const res = await req('GET', '/api/push/public-key');
+    expect(res.status).toBe(200);
+    expect(typeof res.json?.publicKey).toBe('string');
+  });
+
+  it('requires auth to subscribe', async () => {
+    const res = await req('POST', '/api/push/subscribe', {
+      endpoint,
+      keys: { p256dh: 'x', auth: 'y' },
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it('accepts a valid subscription and rejects a malformed one', async () => {
+    const good = await req(
+      'POST',
+      '/api/push/subscribe',
+      { endpoint, keys: { p256dh: 'x', auth: 'y' } },
+      token,
+    );
+    expect(good.status).toBe(201);
+
+    const bad = await req(
+      'POST',
+      '/api/push/subscribe',
+      { endpoint: 'http://insecure.example.com', keys: { p256dh: 'x', auth: 'y' } },
+      token,
+    );
+    expect(bad.status).toBe(400);
+  });
+
+  it('unsubscribes with the endpoint', async () => {
+    const res = await req('POST', '/api/push/unsubscribe', { endpoint }, token);
+    expect(res.status).toBe(200);
+    const again = await req(
+      'POST',
+      '/api/push/subscribe',
+      { endpoint, keys: { p256dh: 'x', auth: 'y' } },
+      token,
+    );
+    expect(again.status).toBe(201); // re-subscribe works after removal
+  });
+});
+
 describe('contract: Ask the match (M6)', () => {
   it('answers a data question with { answer }', async () => {
     const res = await req('POST', '/api/matches/demo/ask', {

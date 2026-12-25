@@ -1,9 +1,29 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { api } from '../lib/api';
 import { friendlyError, validateQuestion } from '../lib/validation';
 
 interface Props {
   matchId: string;
+}
+
+// Minimal SpeechRecognition typings (not in lib.dom yet).
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  start: () => void;
+  stop: () => void;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }> > }) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+}
+
+function getSpeechRecognition(): (new () => SpeechRecognitionLike) | null {
+  const w = window as unknown as {
+    SpeechRecognition?: new () => SpeechRecognitionLike;
+    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+  };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
 const SUGGESTIONS = [
@@ -19,6 +39,8 @@ export function AskPanel({ matchId }: Props) {
   const [answer, setAnswer] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [listening, setListening] = useState(false);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
 
   async function ask(value: string) {
     const validation = validateQuestion(value);
@@ -44,6 +66,42 @@ export function AskPanel({ matchId }: Props) {
     void ask(question);
   }
 
+  const SpeechRecognition = typeof window === 'undefined' ? null : getSpeechRecognition();
+
+  function toggleVoice() {
+    if (!SpeechRecognition) return;
+    if (listening) {
+      recognitionRef.current?.stop();
+      return;
+    }
+    const recognition = new SpeechRecognition();
+    recognitionRef.current = recognition;
+    recognition.lang = 'en-IN';
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    recognition.onresult = (event) => {
+      const transcript = event.results[0]?.[0]?.transcript?.trim();
+      if (transcript) {
+        setQuestion(transcript);
+        void ask(transcript);
+      }
+    };
+    recognition.onerror = (event) => {
+      setListening(false);
+      setError(
+        event.error === 'not-allowed'
+          ? 'Microphone permission was denied.'
+          : event.error === 'no-speech'
+            ? 'Didn’t catch that — try again.'
+            : 'Voice input failed — type instead.',
+      );
+    };
+    recognition.onend = () => setListening(false);
+    setListening(true);
+    setError(null);
+    recognition.start();
+  }
+
   return (
     <section className="rounded-2xl border border-white/10 bg-pitch-900 p-4" aria-labelledby="ask-heading">
       <h2 id="ask-heading" className="text-sm font-bold tracking-wide uppercase text-flame-400">
@@ -67,6 +125,22 @@ export function AskPanel({ matchId }: Props) {
             autoComplete="off"
             className="tab-focus min-w-0 flex-1 rounded-lg border border-white/15 bg-pitch-800 px-3 py-2.5 text-sm text-white placeholder-white/40 focus:border-flame-400"
           />
+          {SpeechRecognition && (
+            <button
+              type="button"
+              onClick={toggleVoice}
+              aria-pressed={listening}
+              aria-label={listening ? 'Stop voice input' : 'Ask with your voice'}
+              title={listening ? 'Stop listening' : 'Ask with your voice'}
+              className={`tab-focus rounded-lg border px-3 py-2.5 text-sm ${
+                listening
+                  ? 'border-flame-500 bg-flame-500/20 text-flame-400 animate-pulse'
+                  : 'border-white/15 text-white/70 hover:border-white/40'
+              }`}
+            >
+              <span aria-hidden="true">🎤</span>
+            </button>
+          )}
           <button
             type="submit"
             disabled={busy}

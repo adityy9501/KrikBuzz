@@ -30,6 +30,7 @@ import { moderateWithLlm } from './ai/moderation.js';
 import { recordDelivery, type MatchRow, type BallRow } from './services/delivery.js';
 import { randomOutcome } from './services/simulator.js';
 import { MatchHub } from './services/hub.js';
+import { PushService, isPushSubscription } from './services/push.js';
 import type { LlmClient } from './ai/llm.js';
 import { channelFor } from './redis.js';
 
@@ -39,6 +40,7 @@ export interface AppDeps {
   redis: Redis;
   subscriber: Redis;
   llm: LlmClient;
+  push: PushService;
 }
 
 const signupSchema = z.object({
@@ -84,7 +86,7 @@ function makeIpLimiter(limit: number, windowMs: number) {
 }
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
-  const { config, pool, redis, subscriber, llm } = deps;
+  const { config, pool, redis, subscriber, llm, push } = deps;
   const app = Fastify({
     logger: false,
     trustProxy: config.trustProxy,
@@ -326,6 +328,34 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       )
       .catch(() => {});
     return reply.send({ answer: result.answer });
+  });
+
+  // ── Web Push (bonus: wicket notifications) ───────────────────────────────
+  app.get('/api/push/public-key', async (_request, reply) =>
+    reply.send({ publicKey: push.enabled ? push.publicKey : null }),
+  );
+
+  app.post('/api/push/subscribe', async (request, reply) => {
+    const user = await requiredAuth(request);
+    const body = request.body as unknown;
+    if (!isPushSubscription(body)) {
+      throw new HttpError(400, 'invalid_subscription', 'Invalid push subscription');
+    }
+    if (!push.enabled) {
+      throw new HttpError(503, 'push_disabled', 'Push notifications are not configured');
+    }
+    await push.subscribe(user.id, body, request.headers['user-agent']);
+    return reply.status(201).send({ ok: true });
+  });
+
+  app.post('/api/push/unsubscribe', async (request, reply) => {
+    const user = await requiredAuth(request);
+    const body = request.body as { endpoint?: unknown };
+    if (typeof body?.endpoint !== 'string') {
+      throw new HttpError(400, 'invalid_subscription', 'endpoint is required');
+    }
+    await push.unsubscribe(user.id, body.endpoint);
+    return reply.send({ ok: true });
   });
 
   // ── Admin: manual simulation trigger ──────────────────────────────────────
