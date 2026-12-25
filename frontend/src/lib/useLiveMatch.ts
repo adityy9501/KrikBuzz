@@ -5,6 +5,30 @@ import { MatchSocket, type SocketStatus } from './socket';
 import type { BallEvent, ChatMessage, LeaderboardRow, Match } from './types';
 
 const MAX_FEED = 300;
+const SNAPSHOT_BALLS = 60;
+
+interface MatchSnapshot {
+  match: Match;
+  balls: BallEvent[];
+}
+
+function snapshotKey(matchId: string): string {
+  return `krikbuzz.snapshot.${matchId}`;
+}
+
+function readSnapshot(matchId: string): MatchSnapshot | null {
+  try {
+    const raw = localStorage.getItem(snapshotKey(matchId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<MatchSnapshot>;
+    if (!parsed || typeof parsed !== 'object' || !parsed.match || !Array.isArray(parsed.balls)) {
+      return null;
+    }
+    return { match: parsed.match, balls: parsed.balls };
+  } catch {
+    return null;
+  }
+}
 
 export interface CommentaryLine {
   text: string;
@@ -29,18 +53,37 @@ export interface LiveMatchState {
  */
 export function useLiveMatch(matchId: string): LiveMatchState {
   const queryClient = useQueryClient();
-  const [balls, setBalls] = useState<BallEvent[]>([]);
+  const [snapshot] = useState(() => readSnapshot(matchId));
+  const [balls, setBalls] = useState<BallEvent[]>(() => snapshot?.balls ?? []);
   const [commentary, setCommentary] = useState<Map<number, CommentaryLine>>(new Map());
   const [status, setStatus] = useState<SocketStatus>('connecting');
-  const ballsRef = useRef<Map<number, BallEvent>>(new Map());
+  const ballsRef = useRef<Map<number, BallEvent>>(
+    new Map((snapshot?.balls ?? []).map((ball) => [ball.seq, ball])),
+  );
   const commentaryRef = useRef<Map<number, CommentaryLine>>(new Map());
 
   const matchQuery = useQuery({
     queryKey: ['match', matchId],
     queryFn: () => api.match(matchId),
+    initialData: snapshot ? { match: snapshot.match } : undefined,
     staleTime: 15_000,
     refetchOnWindowFocus: true,
   });
+
+  // Offline scorecard: keep a small snapshot so a reload with no network can
+  // still render the last known scoreboard and recent balls.
+  useEffect(() => {
+    const match = matchQuery.data?.match;
+    if (!match || balls.length === 0) return;
+    try {
+      localStorage.setItem(
+        snapshotKey(matchId),
+        JSON.stringify({ match, balls: balls.slice(-SNAPSHOT_BALLS) } satisfies MatchSnapshot),
+      );
+    } catch {
+      // Storage full or unavailable: offline cache is best-effort.
+    }
+  }, [matchId, matchQuery.data, balls]);
 
   const mergeBalls = useCallback((incoming: BallEvent[]) => {
     let changed = false;

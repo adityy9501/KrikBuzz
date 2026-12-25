@@ -9,5 +9,3 @@ coverage/
 *.log
 playwright-report/
 test-results/
-frontend/public/sw.js
-frontend/public/workbox-*.js

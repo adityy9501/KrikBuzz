@@ -3,6 +3,13 @@ import type Redis from 'ioredis';
 import { recordDelivery, type MatchRow } from './delivery.js';
 
 const LOCK_TTL_MS = 5_000;
+/**
+ * Retention window for the always-looping demo match. Balls/outbox/jobs are
+ * pruned per completed loop so the free-tier database cannot fill up before
+ * 31 Jan, while keeping enough history for WS replay and the live feed
+ * (~10 loops ≈ 20-40 minutes of play).
+ */
+const KEEP_LOOPS = 10;
 
 interface Outcome {
   runsBatter: number;
@@ -147,6 +154,7 @@ export class DemoSimulator {
           JSON.stringify({ type: 'new_loop', matchId, loop }),
         ],
       );
+      await this.pruneOldLoops(client, matchId, loop);
       await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK').catch(() => {});
@@ -154,6 +162,74 @@ export class DemoSimulator {
     } finally {
       client.release();
     }
+  }
+
+  /**
+   * Bounded storage for an endlessly looping match: keep only the last
+   * KEEP_LOOPS loops of balls/predictions/summaries/innings and drop the
+   * matching outbox replay rows + job rows by seq, so every table stays
+   * O(window) instead of growing ~35k rows/day forever.
+   */
+  private async pruneOldLoops(
+    client: pg.PoolClient,
+    matchId: string,
+    newLoop: number,
+  ): Promise<void> {
+    const oldestKeptLoop = newLoop - KEEP_LOOPS + 1;
+    if (oldestKeptLoop <= 1) return;
+    await client.query('DELETE FROM balls WHERE match_id = $1 AND loop < $2', [
+      matchId,
+      oldestKeptLoop,
+    ]);
+    await client.query('DELETE FROM predictions WHERE match_id = $1 AND loop < $2', [
+      matchId,
+      oldestKeptLoop,
+    ]);
+    await client.query('DELETE FROM innings_summaries WHERE match_id = $1 AND loop < $2', [
+      matchId,
+      oldestKeptLoop,
+    ]);
+    await client.query('DELETE FROM innings WHERE match_id = $1 AND loop < $2', [
+      matchId,
+      oldestKeptLoop,
+    ]);
+    const cutoff = (
+      await client.query<{ min_seq: string | null }>(
+        'SELECT MIN(seq)::text AS min_seq FROM balls WHERE match_id = $1',
+        [matchId],
+      )
+    ).rows[0]?.min_seq;
+    if (cutoff) {
+      await client.query(
+        `DELETE FROM outbox
+          WHERE channel = $1 AND published_at IS NOT NULL
+            AND (event->>'seq') ~ '^[0-9]+$'
+            AND (event->>'seq')::bigint < $2`,
+        [`match:${matchId}`, cutoff],
+      );
+      await client.query(
+        `DELETE FROM jobs
+          WHERE kind = 'commentary' AND payload->>'matchId' = $1
+            AND (payload->>'seq') ~ '^[0-9]+$'
+            AND (payload->>'seq')::bigint < $2`,
+        [matchId, cutoff],
+      );
+    }
+    await client.query(
+      `DELETE FROM jobs
+        WHERE kind = 'innings_summary' AND payload->>'matchId' = $1
+          AND (payload->>'loop') ~ '^[0-9]+$'
+          AND (payload->>'loop')::int < $2`,
+      [matchId, oldestKeptLoop],
+    );
+    // Non-ball outbox events (new_loop) are never replayed by seq; keep a day.
+    await client.query(
+      `DELETE FROM outbox
+        WHERE channel = $1 AND published_at IS NOT NULL
+          AND (event->>'seq') IS NULL
+          AND created_at < now() - interval '1 day'`,
+      [`match:${matchId}`],
+    );
   }
 
   async start(signal: AbortSignal): Promise<void> {

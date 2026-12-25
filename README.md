@@ -13,6 +13,8 @@ React PWA (mobile-first) ──HTTPS/WSS──> Fastify API + raw-ws hub (statel
                           Background: outbox relay → AI jobs → demo simulator (leader-elected)
 ```
 
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the component diagram, data model, realtime state machine, AI guardrails, retention strategy and trade-offs.
+
 ## Repository layout
 
 ```
@@ -35,8 +37,7 @@ certs/      Aiven project CA (Postgres TLS verification)
 npm install
 cp .env.example .env          # fill in DATABASE_URL / REDIS_URL / LLM_API_KEY
 npm run migrate               # applies SQL migrations (advisory-locked)
-npm run seed:admin            # creates the admin user from ADMIN_* env
-npm run seed:admin            # (seed.ts also creates the always-live `demo` match)
+npm run seed:admin            # creates the admin user from ADMIN_* env + always-live `demo` match
 npm run dev                   # API :3000 + worker + web :5173
 ```
 
@@ -133,6 +134,15 @@ over totals include extras (`1+0+4+wd+0+0+0 = 6` → `6-10`).
 one forced ball reaches clients on *both* instances with the same `seq`
 within 1s, and a client reconnecting to the *other* instance replays the miss.
 
+## Storage retention (stays up until 31 Jan)
+
+The simulator loops the demo match forever (~1 ball / 2.5s ≈ 35k balls/day). At
+every loop rollover it prunes inside the same transaction: keep the last 10
+loops (~700 balls ≈ 30 min) of balls, predictions, innings, summaries; drop
+outbox replay rows and commentary/summary jobs older than the kept seq; drop
+published non-seq outbox rows after a day. Every feature is loop-scoped
+(WHERE loop = current_loop), so scoring, Ask, leaderboards and WS replay only
+need the recent window and the free-tier database stays small.
 ## What breaks first at 100,000 fans (walkthrough answer)
 
 1. **Per-node WebSocket fanout + egress** — 100k sockets ≈ tens of MB per ball;

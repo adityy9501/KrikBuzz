@@ -196,7 +196,8 @@ export class MatchSocket {
 
   private scheduleReconnect(): void {
     if (this.closed || this.reconnectTimer) return;
-    this.setStatus('reconnecting');
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    this.setStatus(offline ? 'offline' : 'reconnecting');
     this.attempts += 1;
     const delay = Math.min(BACKOFF_BASE_MS * 2 ** (this.attempts - 1), BACKOFF_MAX_MS);
     const jitter = Math.random() * 0.4 * delay;

@@ -25,6 +25,8 @@ interface Hub {
   ready: Promise<unknown> | null;
   /** Highest ball seq this hub has seen live (or replayed). */
   lastSeq: number | null;
+  /** In-flight first replay on a cold hub; later connections wait for it. */
+  coldStart: Promise<void> | null;
 }
 
 export interface HubStats {
@@ -170,32 +172,26 @@ export class MatchHub {
       // arrives live (in order) — a connection storm with since=lastSeq then
       // costs zero database work instead of queueing 50 replay queries
       // behind a small pool while live balls wait in the buffer.
-      const atEdge = hub.lastSeq !== null && since >= hub.lastSeq;
-      if (!atEdge) {
-        const rows = await this.pool.query(
-          `SELECT o.event || CASE
-                    WHEN b.seq IS NOT NULL
-                      THEN jsonb_build_object('commentary', b.commentary, 'commentarySource', b.commentary_source)
-                    ELSE '{}'::jsonb
-                  END AS event
-             FROM outbox o
-             LEFT JOIN balls b ON b.match_id = $3 AND b.seq = (o.event->>'seq')::bigint
-            WHERE o.channel = $1 AND o.published_at IS NOT NULL
-              AND (o.event->>'seq') IS NOT NULL AND (o.event->>'seq')::bigint > $2
-            ORDER BY (o.event->>'seq')::bigint ASC
-            LIMIT 5000`,
-          [`match:${matchId}`, since, matchId],
-        );
-        for (const row of rows.rows) {
-          if (client.state === 'closed') return;
-          this.enqueue(client, row.event);
-          const replayedSeq = Number((row.event as { seq?: number }).seq);
-          if (Number.isFinite(replayedSeq)) {
-            hub.lastSeq = Math.max(hub.lastSeq ?? 0, replayedSeq);
+      if (hub.lastSeq === null) {
+        if (hub.coldStart) {
+          // A cold hub only needs ONE query to learn its edge; the rest wait.
+          await hub.coldStart;
+        } else {
+          let release!: () => void;
+          hub.coldStart = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          try {
+            await this.replayFrom(client, hub, matchId, since);
+          } finally {
+            hub.coldStart = null;
+            release();
           }
         }
-        // No missed balls: the client's since is the edge we now know about.
-        if (hub.lastSeq === null) hub.lastSeq = since;
+      }
+      const atEdge = hub.lastSeq !== null && since >= hub.lastSeq;
+      if (!atEdge) {
+        await this.replayFrom(client, hub, matchId, since);
       }
       // 3. Flush anything that arrived while we were querying.
       const buffered = [...client.buffer].sort(
@@ -215,10 +211,50 @@ export class MatchHub {
     }
   }
 
+  private async replayFrom(
+    client: Client,
+    hub: Hub,
+    matchId: string,
+    since: number,
+  ): Promise<void> {
+    const rows = await this.pool.query(
+      `SELECT o.event || CASE
+                WHEN b.seq IS NOT NULL
+                  THEN jsonb_build_object('commentary', b.commentary, 'commentarySource', b.commentary_source)
+                ELSE '{}'::jsonb
+              END AS event
+         FROM outbox o
+         LEFT JOIN balls b ON b.match_id = $3 AND b.seq = (o.event->>'seq')::bigint
+        WHERE o.channel = $1 AND o.published_at IS NOT NULL
+          AND (o.event->>'seq') IS NOT NULL AND (o.event->>'seq')::bigint > $2
+        ORDER BY (o.event->>'seq')::bigint ASC
+        LIMIT 5000`,
+      [`match:${matchId}`, since, matchId],
+    );
+    for (const row of rows.rows) {
+      if (client.state === 'closed') return;
+      this.enqueue(client, row.event);
+      const replayedSeq = Number((row.event as { seq?: number }).seq);
+      if (Number.isFinite(replayedSeq)) {
+        hub.lastSeq = Math.max(hub.lastSeq ?? 0, replayedSeq);
+      }
+    }
+    // No missed balls: the client's since is the edge we now know about.
+    if (hub.lastSeq === null) hub.lastSeq = since;
+  }
+
   private getOrCreateHub(matchId: string): Hub {
     let hub = this.hubs.get(matchId);
     if (!hub) {
-      hub = { matchId, clients: new Set(), unsubscribe: null, detach: null, ready: null, lastSeq: null };
+      hub = {
+        matchId,
+        clients: new Set(),
+        unsubscribe: null,
+        detach: null,
+        ready: null,
+        lastSeq: null,
+        coldStart: null,
+      };
       this.hubs.set(matchId, hub);
     }
     return hub;
