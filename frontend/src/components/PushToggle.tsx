@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, getToken } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { localAlertsEnabled, setLocalAlertsEnabled, showBrowserNotification } from '../lib/alerts';
 
 type State = 'unsupported' | 'off' | 'on' | 'local' | 'loading' | 'denied';
@@ -33,7 +34,13 @@ function serviceWorkerReady(): Promise<ServiceWorkerRegistration> {
  * Clicking the bell opens the panel; enabling subscribes this browser's push
  * endpoint with our API; the server sends a push on every wicket.
  */
-export function PushToggle() {
+interface Props {
+  onRequireAuth?: () => void;
+}
+
+export function PushToggle({ onRequireAuth }: Props = {}) {
+  const { user } = useAuth();
+  const isGuest = !user;
   const [state, setState] = useState<State>('loading');
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -88,8 +95,10 @@ export function PushToggle() {
   }, [open]);
 
   async function enable(): Promise<void> {
-    if (!getToken()) {
-      setMessage('Log in first to enable wicket alerts.');
+    if (!user || !getToken()) {
+      setOpen(false);
+      if (onRequireAuth) onRequireAuth();
+      else setMessage('Log in first to enable wicket alerts.');
       return;
     }
     setBusy(true);
@@ -254,7 +263,25 @@ export function PushToggle() {
           {state === 'local' && (
             <p className="mt-1.5 text-[11px] leading-snug text-white/50">{PUSH_HINT}</p>
           )}
-          {(state === 'off' || state === 'on' || state === 'local') && (
+          {isGuest && state !== 'unsupported' && (
+            <div className="mt-2.5">
+              <p className="text-xs leading-relaxed text-white/70">
+                Log in to turn on wicket alerts for this device.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  if (onRequireAuth) onRequireAuth();
+                  else setMessage('Log in first to enable wicket alerts.');
+                }}
+                className="tab-focus mt-2 rounded-lg bg-flame-500 px-3 py-1.5 text-xs font-bold text-white transition hover:brightness-105"
+              >
+                Log in to enable alerts
+              </button>
+            </div>
+          )}
+          {!isGuest && (state === 'off' || state === 'on' || state === 'local') && (
             <div className="mt-2.5 flex flex-wrap gap-2">
               {state === 'off' ? (
                 <button

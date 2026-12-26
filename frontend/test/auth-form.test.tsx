@@ -88,4 +88,12 @@ describe('AuthForm', () => {
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Invalid email or password');
   });
+
+  it('shows the guest prompt reason and lets them return to the match', () => {
+    const onDismiss = vi.fn();
+    render(<AuthForm reason="Log in to lock your prediction." onDismiss={onDismiss} />);
+    expect(screen.getByText('Log in to lock your prediction.')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to match' }));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
 });

@@ -1,6 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -40,7 +41,12 @@ const HIGHLIGHTS = [
   },
 ] as const;
 
-export function AuthForm() {
+interface AuthFormProps {
+  onDismiss?: () => void;
+  reason?: string | null;
+}
+
+export function AuthForm({ onDismiss, reason }: AuthFormProps = {}) {
   const { login, signup } = useAuth();
   const [mode, setMode] = useState<Mode>('login');
   const [email, setEmail] = useState('');
@@ -121,7 +127,12 @@ export function AuthForm() {
   ) : undefined;
 
   return (
-    <main className="auth-backdrop relative flex min-h-full items-center justify-center overflow-hidden px-4 py-8 sm:px-6">
+    <main
+      className="auth-backdrop relative flex min-h-full items-center justify-center overflow-hidden px-4 py-8 sm:px-6"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && onDismiss && !busy) onDismiss();
+      }}
+    >
       <div aria-hidden="true" className="auth-grid pointer-events-none absolute inset-0" />
 
       <div className="auth-card-in relative grid w-full max-w-4xl overflow-hidden rounded-3xl border border-white/10 bg-pitch-900/90 shadow-[0_30px_90px_-25px_rgba(0,0,0,0.9)] backdrop-blur-xl lg:grid-cols-[1.05fr_1fr]">
@@ -189,16 +200,35 @@ export function AuthForm() {
         </aside>
 
         <section className="p-6 sm:p-8 lg:p-10" aria-labelledby="auth-heading">
-          <div className="mb-7 flex items-center gap-3 lg:hidden">
-            <BrandMark />
-            <div>
-              <p className="text-base font-black tracking-tight leading-none">
-                Krikbuzz <span className="text-flame-500">Live</span>
-              </p>
-              <p className="mt-1 text-[10px] font-medium uppercase tracking-[0.16em] text-white/40">
-                Match centre
-              </p>
+          <div
+            className={
+              onDismiss
+                ? 'mb-7 flex items-center justify-between gap-3'
+                : 'mb-7 flex items-center gap-3 lg:hidden'
+            }
+          >
+            <div className="flex items-center gap-3 lg:hidden">
+              <BrandMark />
+              <div>
+                <p className="text-base font-black tracking-tight leading-none">
+                  Krikbuzz <span className="text-flame-500">Live</span>
+                </p>
+                <p className="mt-1 text-[10px] font-medium uppercase tracking-[0.16em] text-white/40">
+                  Match centre
+                </p>
+              </div>
             </div>
+            {onDismiss && (
+              <button
+                type="button"
+                onClick={onDismiss}
+                disabled={busy}
+                className="tab-focus inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-white/15 px-3 py-1.5 text-xs font-semibold text-white/70 transition hover:border-white/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-50 lg:ml-auto"
+              >
+                <ArrowLeft className="size-3.5" aria-hidden="true" />
+                Back to match
+              </button>
+            )}
           </div>
 
           <div className="mb-6">
@@ -210,6 +240,11 @@ export function AuthForm() {
                 ? 'Join the match centre in a few seconds.'
                 : 'Sign in to follow every ball live.'}
             </p>
+            {reason && (
+              <p className="mt-3 rounded-xl border border-flame-500/25 bg-flame-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-flame-100/90">
+                {reason}
+              </p>
+            )}
           </div>
 
           <div
@@ -297,6 +332,7 @@ export function AuthForm() {
                 autoCapitalize="none"
                 spellCheck={false}
                 disabled={busy}
+                autoFocus={Boolean(onDismiss)}
               />
               <Field
                 id="password"
@@ -399,6 +435,7 @@ function Field({
   autoCapitalize,
   spellCheck,
   disabled,
+  autoFocus,
 }: {
   id: string;
   label: string;
@@ -415,6 +452,7 @@ function Field({
   autoCapitalize?: 'none' | 'words';
   spellCheck?: boolean;
   disabled?: boolean;
+  autoFocus?: boolean;
 }) {
   const descriptionId = error ? `${id}-error` : hint ? `${id}-hint` : undefined;
   return (
@@ -444,6 +482,7 @@ function Field({
           autoCapitalize={autoCapitalize}
           spellCheck={spellCheck}
           disabled={disabled}
+          autoFocus={autoFocus}
           aria-invalid={error ? true : undefined}
           aria-describedby={descriptionId}
           onChange={(e) => onChange(e.target.value)}

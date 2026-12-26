@@ -16,9 +16,10 @@ import type { ChatMessage } from '../lib/types';
 
 interface Props {
   matchId: string;
+  onRequireAuth?: () => void;
 }
 
-export function ChatPanel({ matchId }: Props) {
+export function ChatPanel({ matchId, onRequireAuth }: Props) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const { data, isLoading, isError, refetch } = useChatHistory(matchId);
@@ -93,6 +94,7 @@ export function ChatPanel({ matchId }: Props) {
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
+    if (!user) return;
     const validation = validateChatText(text);
     if (validation) {
       setError(validation);
@@ -158,7 +160,11 @@ export function ChatPanel({ matchId }: Props) {
           </div>
         )}
         {!isLoading && !isError && messages.length === 0 && (
-          <p className="text-sm text-white/45">No messages yet — say hello to the pavilion.</p>
+          <p className="text-sm text-white/45">
+            {user
+              ? 'No messages yet — say hello to the pavilion.'
+              : 'No messages yet — log in to start the conversation.'}
+          </p>
         )}
         {!isLoading && !isError && hasMore && (
           <div className="text-center">
@@ -190,35 +196,50 @@ export function ChatPanel({ matchId }: Props) {
         <div ref={bottomRef} />
       </div>
 
-      <form onSubmit={onSubmit} className="border-t border-white/10 p-3 safe-bottom">
-        <label htmlFor="chat-input" className="sr-only">
-          Chat message
-        </label>
-        {error && (
-          <p className="mb-2 rounded-lg bg-red-500/15 px-3 py-1.5 text-xs text-red-300" role="alert">
-            {error}
-          </p>
-        )}
-        <div className="flex gap-2">
-          <input
-            id="chat-input"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={onKeyDown}
-            maxLength={280}
-            placeholder="Message the crowd…"
-            autoComplete="off"
-            className="tab-focus min-w-0 flex-1 rounded-full border border-white/15 bg-pitch-800 px-4 py-2.5 text-sm text-white placeholder-white/40 focus:border-flame-400"
-          />
-          <button
-            type="submit"
-            disabled={sending || text.trim().length === 0}
-            className="tab-focus rounded-full bg-flame-500 px-4 py-2.5 text-sm font-bold text-pitch-950 disabled:opacity-50"
-          >
-            {sending ? '…' : 'Send'}
-          </button>
+      {user ? (
+        <form onSubmit={onSubmit} className="border-t border-white/10 p-3 safe-bottom">
+          <label htmlFor="chat-input" className="sr-only">
+            Chat message
+          </label>
+          {error && (
+            <p className="mb-2 rounded-lg bg-red-500/15 px-3 py-1.5 text-xs text-red-300" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="flex gap-2">
+            <input
+              id="chat-input"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={onKeyDown}
+              maxLength={280}
+              placeholder="Message the crowd…"
+              autoComplete="off"
+              className="tab-focus min-w-0 flex-1 rounded-full border border-white/15 bg-pitch-800 px-4 py-2.5 text-sm text-white placeholder-white/40 focus:border-flame-400"
+            />
+            <button
+              type="submit"
+              disabled={sending || text.trim().length === 0}
+              className="tab-focus rounded-full bg-flame-500 px-4 py-2.5 text-sm font-bold text-pitch-950 disabled:opacity-50"
+            >
+              {sending ? '…' : 'Send'}
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="border-t border-white/10 p-3 safe-bottom">
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-pitch-800/80 px-4 py-2.5">
+            <p className="text-xs text-white/55">Log in to join the fan chat.</p>
+            <button
+              type="button"
+              onClick={() => onRequireAuth?.()}
+              className="tab-focus shrink-0 rounded-full bg-flame-500 px-4 py-2 text-xs font-bold text-pitch-950 transition hover:brightness-105"
+            >
+              Log in to chat
+            </button>
+          </div>
         </div>
-      </form>
+      )}
     </section>
   );
 }

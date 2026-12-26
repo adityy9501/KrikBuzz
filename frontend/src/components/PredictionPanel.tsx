@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { useMyPredictions } from '../lib/useLiveMatch';
 import { friendlyError } from '../lib/validation';
 import type { PredictionWindow } from '../lib/types';
@@ -14,11 +15,13 @@ const BUCKETS: Array<{ value: '0-5' | '6-10' | '11+'; label: string; hint: strin
 interface Props {
   matchId: string;
   window: PredictionWindow | null;
+  onRequireAuth?: () => void;
 }
 
-export function PredictionPanel({ matchId, window: predictionWindow }: Props) {
+export function PredictionPanel({ matchId, window: predictionWindow, onRequireAuth }: Props) {
+  const { user } = useAuth();
   const queryClient = useQueryClient();
-  const { data } = useMyPredictions(matchId);
+  const { data } = useMyPredictions(matchId, Boolean(user));
   const [selected, setSelected] = useState<'0-5' | '6-10' | '11+' | null>(null);
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
@@ -68,13 +71,28 @@ export function PredictionPanel({ matchId, window: predictionWindow }: Props) {
         <p className="mt-3 text-sm text-white/50">No over is open for prediction right now.</p>
       )}
 
-      {predictionWindow && myPrediction && (
+      {predictionWindow && !user && (
+        <div className="mt-3 rounded-xl border border-gold-400/25 bg-gold-400/10 p-3">
+          <p className="text-sm leading-relaxed text-white/75">
+            Log in to lock your pick for this over and earn points on the leaderboard.
+          </p>
+          <button
+            type="button"
+            onClick={() => onRequireAuth?.()}
+            className="tab-focus mt-2.5 w-full rounded-lg bg-gold-400 py-2.5 text-sm font-bold text-pitch-950 transition hover:brightness-105"
+          >
+            Log in to predict
+          </button>
+        </div>
+      )}
+
+      {predictionWindow && user && myPrediction && (
         <p className="mt-3 rounded-lg bg-gold-400/15 px-3 py-2.5 text-sm text-gold-400">
           Your pick: <strong>{myPrediction.bucket}</strong> — locked while this over runs.
         </p>
       )}
 
-      {predictionWindow && !myPrediction && (
+      {predictionWindow && user && !myPrediction && (
         <>
           <div className="mt-3 grid grid-cols-3 gap-2" role="radiogroup" aria-label="Runs bucket">
             {BUCKETS.map((bucket) => (

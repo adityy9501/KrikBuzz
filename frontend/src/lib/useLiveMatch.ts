@@ -309,11 +309,12 @@ export function useSummaries(matchId: string) {
   });
 }
 
-export function useMyPredictions(matchId: string) {
+export function useMyPredictions(matchId: string, enabled = true) {
   return useQuery({
     queryKey: ['myPredictions', matchId],
     queryFn: () => api.myPredictions(matchId),
     staleTime: 15_000,
+    enabled,
   });
 }
 
