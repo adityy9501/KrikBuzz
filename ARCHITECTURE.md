@@ -37,7 +37,7 @@ leader-elected simulator that drives the always-live `demo` match forever.
 |---|---|---|
 | Domain rules | `backend/src/domain/cricket.ts` | Pure strike rotation, over/innings end, score math (unit-tested) |
 | Delivery transaction | `backend/src/services/delivery.ts` | The only write path for a ball: ball + score + prediction settle + outbox + commentary job in **one** tx |
-| Outbox relay | `backend/src/services/outbox-relay.ts` | Publishes committed outbox rows to Redis in `id` order; one leader via `pg_try_advisory_lock` |
+| Outbox relay | `backend/src/services/outbox-relay.ts` | Publishes committed outbox rows to Redis in `id` order; one leader via `pg_try_advisory_lock`; ball-only fast-path helper publishes committed balls directly |
 | WebSocket hub | `backend/src/services/hub.ts` | `/ws` upgrade, subscribe-first → replay → flush → live, seq dedupe, slow-consumer cut |
 | AI jobs | `backend/src/services/jobs.ts` | Commentary batches (≤8 balls/call) + innings summaries, retries, stale-claim reclaim |
 | Simulator | `backend/src/services/simulator.ts` | 2.5s tick, Redis lock leader, 6-over innings, infinite loop reset + retention pruning |
@@ -85,7 +85,10 @@ the recent window (clients older than that simply resume at the oldest kept ball
 
 Commit → outbox relay publishes to `match:{id}` → hub fans out. Because the
 outbox row is in the same tx, **a committed ball can never be lost** between DB
-and Redis; at-least-once duplicates are absorbed by seq dedupe.
+and Redis; at-least-once duplicates are absorbed by seq dedupe. The simulator
+and admin delivery path also publish the committed ball event directly to Redis
+as a low-latency fast path; non-ball events (leaderboard invalidation) stay
+relay-only so clients receive them once.
 
 ## Realtime protocol (M3)
 
@@ -94,8 +97,8 @@ Client: `WS /ws?matchId=demo&since=<lastSeq>` (raw JSON frames).
 Server `MatchHub.onConnection` state machine per socket:
 
 1. **Subscribe first** to `match:{id}` in Redis and buffer live events for this client (crash-safe: nothing published after the subscribe can be missed).
-2. **Replay** every ball with `seq > since` from `outbox` in order; each replayed ball event is enriched with the stored `commentary` + `commentarySource` from `balls`.
-   - Fast path: if `since >= hub.lastSeq` (client is already at the edge the hub has observed) the DB replay is skipped entirely — this removes the replay backlog that broke a 50-client connection storm on a small pool.
+2. **Replay** missed balls in order: at the live edge (`since >= hub.lastSeq`) replay is skipped entirely; near-edge gaps are served from the hub's bounded 500-ball in-memory ring; older gaps (or a cold hub) fall back to the `outbox` query (`seq > since`, limit 5000) with `balls` left-joined for stored `commentary` + `commentarySource`.
+   - If the hub has not observed any ball yet it uses a single coalesced DB replay cached by the first waiting client, so a connect storm on a cold hub costs one query instead of one per socket.
 3. **Flush** the buffer sorted by seq, dropping balls `<= client.lastSeq` (dedupe).
 4. **Live**: forward every event for the match channel.
 
@@ -174,7 +177,7 @@ query instead of 50; older gaps fall back to Postgres/outbox.
 
 ## Deployment
 
-- **Railway** single service (`KrikBuzz`) builds the Docker image from GitHub `main`, runs `node backend/dist/index.js` with `WORKERS_MODE=embedded`; API serves REST + `/ws` + built PWA on the same origin (no CORS needed; `CORS_ORIGINS` still set for dev).
+- **Railway** single service (`KrikBuzz`) builds the Docker image from GitHub `main`, runs `node backend/dist/index.js` with `WORKERS_MODE=embedded`; API serves REST + `/ws` + built PWA on the same origin. CORS uses `origin: true` (Bearer tokens, no cookies) so external evaluation harnesses can call the API from any browser origin; `CORS_ORIGINS` remains in config/env for dev tooling but does not reject origins.
 - Aiven Postgres (TLS verified against `certs/aiven-project-ca.pem`) and Aiven Valkey (`rediss://`).
 - LLM: any OpenAI-compatible endpoint via `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` (currently Euron EURI `deepseek-ai/DeepSeek-V4-Flash-0731`). Empty key = deterministic fallbacks everywhere.
 - Health: `GET /api/health` → `{"status":"ok"}`.
@@ -190,7 +193,7 @@ query instead of 50; older gaps fall back to Postgres/outbox.
 
 ## Walkthrough crib sheet
 
-- **Reconnecting fan gets missed balls:** client sends `since=lastSeq` → hub subscribes first, replays `outbox` rows `> since` (joined with `balls` for commentary), flushes buffered live events with seq dedupe, then live; gaps trigger REST catch-up; client also refetches on tab visible.
-- **Stopping the AI inventing stats:** commentary grounded by integer-subset check against persisted fact packet; Ask uses intent→server SQL→evidence→answer-number check; refusal otherwise; prompt-injection resistant because the model never generates queries and never sees raw free-form facts beyond the evidence packet.
+- **Reconnecting fan gets missed balls:** client sends `since=lastSeq` → hub subscribes first, replays missed balls from its 500-ball ring (or `outbox LEFT JOIN balls` for older/cold gaps), flushes buffered live events with seq dedupe, then live; gaps trigger REST catch-up; client also refetches on tab visible.
+- **Stopping the AI inventing stats:** commentary grounded by integer-subset check against persisted fact packet; Ask LLM JSON is runtime-validated before any query, then intent→server SQL→evidence→answer-number check against evidence numbers plus over digits derived from `legal_balls`; refusal otherwise; prompt-injection resistant because the model never generates queries and never sees raw free-form facts beyond the evidence packet.
 - **What breaks first at 100k:** socket/egress per node → stateless hubs + LB; reconnect storm → fast path + probe cache + backoff; Redis hot channel → channel split; AI spend → rule-first moderation.
 - **Scaling background work:** `WORKERS_MODE=separate` + `npm run start:worker`; relay leader via pg advisory lock, jobs via `SKIP LOCKED`, simulator via Redis lock.

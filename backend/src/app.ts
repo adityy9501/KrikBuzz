@@ -28,7 +28,7 @@ import { postChat, recentChat } from './services/chat.js';
 import { askTheMatch } from './ai/ask.js';
 import { moderateWithLlm } from './ai/moderation.js';
 import { recordDelivery, type MatchRow, type BallRow } from './services/delivery.js';
-import { publishMatchEvents } from './services/outbox-relay.js';
+import { publishBallFastPath } from './services/outbox-relay.js';
 import { randomOutcome } from './services/simulator.js';
 import { MatchHub } from './services/hub.js';
 import { PushService, isPushSubscription } from './services/push.js';
@@ -427,7 +427,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     await requireAdmin(user);
     const outcome = randomOutcome();
     const result = await recordDelivery(pool, { matchId: id, ...outcome });
-    await publishMatchEvents(redis, config.redisKeyPrefix, id, result.outboxEvents).catch(() => {});
+    await publishBallFastPath(redis, config.redisKeyPrefix, id, result.outboxEvents).catch(() => {});
     return reply.status(201).send({ seq: result.ball.seq });
   });
 

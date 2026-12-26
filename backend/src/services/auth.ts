@@ -1,5 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { Algorithm, hash, verify } from '@node-rs/argon2';
 import type { DbClient, DbPool } from '../db.js';
 
@@ -31,21 +30,6 @@ const TOKEN_BYTES = 32;
 
 export function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
-}
-
-export function signDebugToken(payload: object, secret: string): string {
-  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = createHmac('sha256', secret).update(body).digest('base64url');
-  return `${body}.${sig}`;
-}
-
-export function verifyDebugToken(token: string, secret: string): boolean {
-  const [body, sig] = token.split('.');
-  if (!body || !sig) return false;
-  const expected = createHmac('sha256', secret).update(body).digest('base64url');
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 export async function hashPassword(password: string): Promise<string> {

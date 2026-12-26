@@ -194,7 +194,7 @@ export function useLiveMatch(matchId: string): LiveMatchState {
                 wickets: ball.score.wickets,
                 legal_balls: ball.score.legalBalls,
                 current_over: Math.floor(ball.score.legalBalls / 6),
-                deliveries_in_over: ball.score.legalBalls % 6,
+                deliveries_in_over: ball.deliveryInOver,
               }
             : inn,
         );

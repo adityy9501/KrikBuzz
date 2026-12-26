@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyDelivery,
   bucketForRuns,
+  deliveriesInOverToPersist,
   isInningsComplete,
   isLegalDelivery,
   isAdjacentBucket,
@@ -53,15 +54,25 @@ describe('applyDelivery', () => {
     expect(next).toEqual({ runs: 10, wickets: 1, legalBalls: 6, deliveriesInOver: 6, runsInOver: 8 });
   });
 
-  it('does not count a wide as a legal ball but does count its run', () => {
+  it('does not count a wide as a legal ball but counts it as a delivery and a run', () => {
     const next = applyDelivery(
       { runs: 10, wickets: 0, legalBalls: 5, deliveriesInOver: 5, runsInOver: 8 },
       { runsBatter: 0, runsExtras: 1, extraType: 'wide', isWicket: false },
     );
     expect(next.legalBalls).toBe(5);
-    expect(next.deliveriesInOver).toBe(5);
+    expect(next.deliveriesInOver).toBe(6);
     expect(next.runs).toBe(11);
     expect(next.runsInOver).toBe(9);
+  });
+
+  it('counts a first-ball wide as delivery 1 without advancing the over', () => {
+    const next = applyDelivery(
+      { runs: 10, wickets: 0, legalBalls: 0, deliveriesInOver: 0, runsInOver: 0 },
+      { runsBatter: 0, runsExtras: 1, extraType: 'wide', isWicket: false },
+    );
+    expect(next.legalBalls).toBe(0);
+    expect(next.deliveriesInOver).toBe(1);
+    expect(next.runs).toBe(11);
   });
 
   it('counts a wicket and the runs off the ball', () => {
@@ -116,13 +127,20 @@ describe('over totals and prediction scoring', () => {
       { runsBatter: 0, runsExtras: 0, extraType: null, isWicket: false },
     ];
     for (const ball of deliveries) state = applyDelivery(state, ball);
-    // 7 deliveries were bowled but the wide is not legal: 6 legal balls.
-    expect(state.deliveriesInOver).toBe(6);
+    // 7 deliveries were bowled including the wide; 6 legal balls complete the over.
+    expect(state.deliveriesInOver).toBe(7);
     expect(state.runsInOver).toBe(6);
     expect(state.legalBalls).toBe(6);
     expect(bucketForRuns(state.runsInOver)).toBe('6-10');
     expect(scorePrediction('6-10', state.runsInOver).points).toBe(10);
     expect(scorePrediction('0-5', state.runsInOver).points).toBe(3);
+  });
+
+  it('persists extras in deliveries_in_over and resets only when the over completes', () => {
+    expect(deliveriesInOverToPersist(false, 7)).toBe(7);
+    expect(deliveriesInOverToPersist(false, 1)).toBe(1);
+    expect(deliveriesInOverToPersist(true, 6)).toBe(0);
+    expect(deliveriesInOverToPersist(true, 7)).toBe(0);
   });
 });
 

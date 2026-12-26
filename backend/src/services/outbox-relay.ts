@@ -14,12 +14,13 @@ const RELAY_LOCK_ID = 771203451;
  * never lose one — clients deduplicate by `seq`.
  */
 /**
- * Publish events to a match channel immediately after their transaction
- * commits, bypassing the relay poll for live latency. The relay publishes the
- * same outbox rows again shortly after; the hub drops duplicate ball seqs, so
- * the fast path can never change client-visible ordering or content.
+ * Low-latency fast path for ball events: publish immediately after the
+ * transaction commits, bypassing the relay poll. Non-ball events (e.g.
+ * leaderboard invalidation) stay relay-only so clients receive them once.
+ * The relay republishes the same ball outbox row later; the hub drops
+ * duplicate ball seqs, so ordering and content are unchanged.
  */
-export async function publishMatchEvents(
+export async function publishBallFastPath(
   redis: Redis,
   prefix: string,
   matchId: string,
@@ -27,6 +28,8 @@ export async function publishMatchEvents(
 ): Promise<void> {
   const channel = channelFor(prefix, `match:${matchId}`);
   for (const event of events) {
+    if (!event || typeof event !== 'object') continue;
+    if ((event as { type?: unknown }).type !== 'ball') continue;
     await redis.publish(channel, JSON.stringify(event));
   }
 }

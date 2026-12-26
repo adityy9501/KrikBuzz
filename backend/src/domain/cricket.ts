@@ -69,9 +69,14 @@ export function applyDelivery(
     runs: state.runs + total,
     wickets: state.wickets + (ball.isWicket ? 1 : 0),
     legalBalls: state.legalBalls + (legal ? 1 : 0),
-    deliveriesInOver: legal ? state.deliveriesInOver + 1 : state.deliveriesInOver,
+    deliveriesInOver: state.deliveriesInOver + 1,
     runsInOver: state.runsInOver + total,
   };
+}
+
+/** Number of deliveries to persist for the current over (counts extras; resets on over end). */
+export function deliveriesInOverToPersist(overCompleted: boolean, deliveryInOver: number): number {
+  return overCompleted ? 0 : deliveryInOver;
 }
 
 export function isInningsComplete(

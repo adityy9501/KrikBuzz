@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import type Redis from 'ioredis';
 import { recordDelivery, type MatchRow } from './delivery.js';
-import { publishMatchEvents } from './outbox-relay.js';
+import { publishBallFastPath } from './outbox-relay.js';
 
 const LOCK_TTL_MS = 5_000;
 /**
@@ -86,9 +86,10 @@ export class DemoSimulator {
       const outcome = randomOutcome();
       const result = await recordDelivery(this.pool, { matchId: match.id, ...outcome });
 
-      // Fast path: publish now that the transaction committed instead of waiting
-      // for the relay poll; the relay's later duplicate is dropped by seq.
-      await publishMatchEvents(this.redis, this.prefix, match.id, result.outboxEvents).catch(
+      // Fast path: publish the ball now that the transaction committed instead
+      // of waiting for the relay poll; the relay's later duplicate is dropped
+      // by seq. Non-ball events stay relay-only.
+      await publishBallFastPath(this.redis, this.prefix, match.id, result.outboxEvents).catch(
         (error) => {
           console.error(
             JSON.stringify({ level: 'error', msg: 'direct publish failed', error: String(error) }),

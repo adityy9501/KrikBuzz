@@ -2,6 +2,7 @@ import type { DbPool, Queryable } from '../db.js';
 import { withTransaction } from '../db.js';
 import {
   applyDelivery,
+  deliveriesInOverToPersist,
   isInningsComplete,
   isLegalDelivery,
   runsTotal,
@@ -300,7 +301,7 @@ export async function recordDelivery(
         nextState.wickets,
         nextState.legalBalls,
         Math.floor(nextState.legalBalls / 6),
-        nextState.legalBalls % 6,
+        deliveriesInOverToPersist(overCompleted, deliveryInOver),
         activeInnings.id,
       ],
     );

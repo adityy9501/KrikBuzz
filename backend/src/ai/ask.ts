@@ -27,6 +27,53 @@ export const INTENT_KINDS = [
   'match_status',
 ] as const;
 
+const MAX_PLAYER_LENGTH = 80;
+const MAX_OVER = 1000;
+
+function cleanPlayer(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_PLAYER_LENGTH) return null;
+  return trimmed;
+}
+
+/**
+ * Runtime validation for intents (especially LLM JSON): reject missing or
+ * malformed required fields instead of letting them reach SQL with undefined.
+ */
+export function validateIntent(value: unknown): Intent | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  switch (raw.kind) {
+    case 'top_scorer':
+    case 'top_bowler':
+    case 'current_score':
+    case 'run_rate':
+    case 'target':
+    case 'match_status':
+      return { kind: raw.kind };
+    case 'batter_runs':
+    case 'bowler_wickets': {
+      const player = cleanPlayer(raw.player);
+      return player ? { kind: raw.kind, player } : null;
+    }
+    case 'over_runs': {
+      const innings = raw.innings === undefined ? 1 : raw.innings;
+      if (innings !== 1 && innings !== 2) return null;
+      if (typeof raw.over !== 'number' || !Number.isInteger(raw.over)) return null;
+      if (raw.over < 0 || raw.over > MAX_OVER) return null;
+      return { kind: 'over_runs', innings, over: raw.over };
+    }
+    case 'recent_balls': {
+      const count = raw.count === undefined ? 6 : raw.count;
+      if (typeof count !== 'number' || !Number.isInteger(count) || count < 1) return null;
+      return { kind: 'recent_balls', count: Math.min(count, 20) };
+    }
+    default:
+      return null;
+  }
+}
+
 export interface AskResult {
   answer: string;
   intent: string;
@@ -102,16 +149,17 @@ async function detectIntent(llm: LlmClient, question: string): Promise<Intent | 
         ],
         { json: true },
       );
-      const parsed = JSON.parse(raw) as { kind?: string; player?: string; over?: number; innings?: number; count?: number };
-      if (parsed.kind && (INTENT_KINDS as readonly string[]).includes(parsed.kind)) {
-        return parsed as Intent;
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && (parsed as { kind?: unknown }).kind === 'unsupported') {
+        return null;
       }
-      if (parsed.kind === 'unsupported') return null;
+      const intent = validateIntent(parsed);
+      if (intent) return intent;
     } catch {
       // fall through to keyword detection
     }
   }
-  return detectIntentFallback(question);
+  return validateIntent(detectIntentFallback(question));
 }
 
 interface EvidencePayload {
@@ -251,14 +299,40 @@ async function executeIntent(
   }
 }
 
-/** Every integer the evidence contains; structural 0-12 also allowed. */
-function allowedNumbers(evidence: unknown): Set<number> {
-  const set = new Set<number>(numbersIn(JSON.stringify(evidence ?? null)));
-  for (let i = 0; i <= 12; i += 1) set.add(i);
+/**
+ * Numbers an answer may mention: every number in the evidence plus the
+ * over/ball digits needed to format `legal_balls` as `O.B` (e.g. 25 -> 4.1).
+ * No blanket small-number allowance, so a hallucinated 11 for a batter on 4
+ * is rejected.
+ */
+export function allowedNumbers(evidence: unknown): Set<number> {
+  const set = new Set<number>();
+  const addNumber = (value: number) => {
+    for (const n of numbersIn(String(value))) set.add(n);
+  };
+  const visit = (value: unknown): void => {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      addNumber(value);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    for (const [key, child] of Object.entries(value)) {
+      if (key === 'legal_balls' && typeof child === 'number' && Number.isInteger(child) && child >= 0) {
+        addNumber(Math.floor(child / 6));
+        addNumber(child % 6);
+      }
+      visit(child);
+    }
+  };
+  visit(evidence);
   return set;
 }
 
-function answerIsGrounded(answer: string, evidence: unknown): boolean {
+export function answerIsGrounded(answer: string, evidence: unknown): boolean {
   const allowed = allowedNumbers(evidence);
   return numbersIn(answer).every((n) => allowed.has(n));
 }
