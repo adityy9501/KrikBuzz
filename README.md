@@ -1,5 +1,13 @@
 # Krikbuzz Live — realtime cricket match centre with grounded AI
 
+**Live app:** https://krikbuzz-production-92fc8bc6.up.railway.app  
+**Repository:** https://github.com/adityy9501/KrikBuzz
+
+Guests can open the live match centre and watch scores, the ball-by-ball feed,
+summaries, leaderboard and read-only fan chat without an account. Logging in
+unlocks predictions, sending chat messages and wicket alerts; admin accounts
+can also trigger simulation (`POST /api/matches/demo/simulate`).
+
 A production-grade full-stack implementation of the Round 2 problem statement:
 ball-by-ball live scores, predictions with a scored leaderboard, fan chat with
 rate limiting and AI moderation, an AI innings summary, and an **"Ask the
